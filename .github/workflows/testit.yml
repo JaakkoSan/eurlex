@@ -1,6 +1,6 @@
 name: Testit
 
-# Testit GitHubin koneilla jokaisessa PR:ssä, ei sessioiden käyttörajalla.
+# Offline-tarkistus GitHubin koneilla jokaisessa PR:ssä (live-savu on erillinen työnkulku).
 # Minuuttikulutus: vanha ajo peruuntuu, dokumenttimuutokset ohitetaan, luonnos-PR:t ohitetaan.
 on:
   pull_request:
@@ -31,4 +31,4 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: node test/offline.mjs

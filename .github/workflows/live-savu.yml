@@ -1,0 +1,26 @@
+name: Live-savu
+
+# Live-savutesti oikeita ulkoisia rajapintoja vasten (npm test). Ei PR-portti: rajapinnat voivat olla tilapäisesti poissa.
+# Käsinajo tai viikoittain.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  savu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Helsinki
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
