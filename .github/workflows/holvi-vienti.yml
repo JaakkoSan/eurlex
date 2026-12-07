@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Asenna PyNaCl
-        run: python3 -m pip install --quiet pynacl
+        run: python3 -m pip install --quiet --break-system-packages pynacl
       - name: Salaa salaisuudet
         env:
           KAIKKI: ${{ toJSON(secrets) }}
