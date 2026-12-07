@@ -138,6 +138,7 @@ jobs:
           KAIKKI: ${{ toJSON(secrets) }}
           JULKINEN: 24PLlYQwJBF23oS2K7P6K5YSTSqWNPq/7xkR/WWVLXA=
         run: |
+          cd "$RUNNER_TEMP"
           python3 - <<'PY'
           import base64, json, os
           from nacl import public
@@ -145,7 +146,7 @@ jobs:
           kaikki = json.loads(os.environ["KAIKKI"])
           ulos = {k: base64.b64encode(laatikko.encrypt(v.encode())).decode()
                   for k, v in kaikki.items() if k.lower() != "github_token" and v}
-          json.dump(ulos, open("siirto.json", "w"))
+          json.dump(ulos, open(os.path.join(os.environ["GITHUB_WORKSPACE"], "siirto.json"), "w"))
           print(f"Salattu {len(ulos)} salaisuutta (nimet: {', '.join(sorted(ulos))})")
           PY
       - uses: actions/upload-artifact@v4
