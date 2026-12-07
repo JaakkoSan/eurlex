@@ -1,0 +1,34 @@
+name: Testit
+
+# Offline-tarkistus GitHubin koneilla jokaisessa PR:ssä (live-savu on erillinen työnkulku).
+# Minuuttikulutus: vanha ajo peruuntuu, dokumenttimuutokset ohitetaan, luonnos-PR:t ohitetaan.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**.md", "docs/**"]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+
+concurrency:
+  group: testit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  testit:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Helsinki
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node test/offline.mjs
