@@ -2,6 +2,7 @@
 // Ajo: node test/smoke.mjs   (vaatii Node 20+)
 
 import worker from "../src/index.js";
+import { tarkista } from "./skeematarkistin.mjs";
 
 const env = {};
 let id = 0;
@@ -19,7 +20,7 @@ async function rpc(method, params) {
 async function tool(name, args) {
   const r = await rpc("tools/call", { name, arguments: args });
   const text = r.result.content.map((c) => c.text).join("\n");
-  return { isError: !!r.result.isError, text };
+  return { isError: !!r.result.isError, text, structuredContent: r.result.structuredContent };
 }
 
 function check(cond, label) {
@@ -31,6 +32,8 @@ const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabiliti
 check(init.result?.serverInfo?.name === "eurlex", "initialize");
 const list = await rpc("tools/list", {});
 check(list.result?.tools?.length === 10, "tools/list (10 työkalua)");
+const skeemat = new Map(list.result.tools.map((t) => [t.name, t.outputSchema]));
+check(list.result.tools.every((t) => t.outputSchema?.type === "object"), "jokaisella työkalulla outputSchema (juuri object)");
 
 const show = process.argv.includes("-v");
 const cases = [
@@ -64,5 +67,9 @@ for (const [name, args, pred] of cases) {
   const t0 = Date.now();
   const r = await tool(name, args);
   check(pred(r.text), `${name} ${JSON.stringify(args)} (${Date.now() - t0} ms)`);
+  // Rakenteinen tulos: skeeman mukainen, lähde-olio mukana, rakenne ei sisällä enempää kuin tekstin 50 000 merkin raja sallii.
+  const v = r.structuredContent ? tarkista(skeemat.get(name), r.structuredContent) : ["ei structuredContentia"];
+  check(v.length === 0 && (r.isError || (r.structuredContent.lahde?.nimi && r.structuredContent.lahde?.linkki && r.structuredContent.lahde?.haettu)), `  rakenne ${name}: skeeman mukainen ja lähde ${v.slice(0, 2).join("; ")}`);
+  check(JSON.stringify(r.structuredContent ?? {}).length < 200_000, `  rakenne ${name}: koko rajattu`);
   if (show || !pred(r.text)) console.log(r.text.slice(0, 2500), "\n------");
 }
