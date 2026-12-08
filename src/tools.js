@@ -26,6 +26,7 @@ import {
 } from "./cellar.js";
 import { buildDocIndex, DOC_INDEX_VERSION } from "./doc.js";
 import { getDerived, putDerived, SourceError } from "./http.js";
+import { TULOSSKEEMAT, sovita, mahduta } from "./skeemat.js";
 import {
   sgReports,
   sgReport,
@@ -236,12 +237,19 @@ const TITLES = {
   eu_laiterekisteri: "EU:n lääkinnällisten laitteiden rekisteri (EUDAMED)",
 };
 for (const t of TOOLS) {
+  t.outputSchema = TULOSSKEEMAT[t.name];
   t.annotations = { title: TITLES[t.name] ?? t.name, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 }
 
 // ---------- Apufunktiot ----------
 
-class UserError extends Error {}
+/** Käyttäjälle näytettävä virhe. koodi: syote (oletus), ei_loydy tai raja (rakenteisen virheen koodi). */
+class UserError extends Error {
+  constructor(message, koodi = "syote") {
+    super(message);
+    this.koodi = koodi;
+  }
+}
 
 const lc1 = (s) => (s ? s[0].toLowerCase() + s.slice(1) : s);
 const asLang = (v) => (v === "sv" || v === "en" ? v : "fi");
@@ -258,6 +266,42 @@ function clip(text) {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+// ---------- Rakenteisen tuloksen apuja ----------
+
+const isoPv = (d) => (d ? String(d).slice(0, 10) : null);
+const LAHDE_NIMI = "EUR-Lex (EU:n julkaisutoimisto, Cellar)";
+const eurlexEtusivu = (lang) => `https://eur-lex.europa.eu/homepage.html?locale=${LANGS[lang].eurlex.toLowerCase()}`;
+const lahde = (linkki, nimi = LAHDE_NIMI) => ({ nimi, linkki });
+
+/** Säädöksen tai ehdotuksen versio rakenteena (laji: konsolidoitu, alkuperainen tai ehdotus). */
+function versioData(info, ver) {
+  if (info.celex.startsWith("5")) return { laji: "ehdotus", celex: info.celex, paiva: null, tulevat_paivat: [], huomautus: PROPOSAL_NOTE };
+  return {
+    laji: ver.kind === "consolidated" ? "konsolidoitu" : "alkuperainen",
+    celex: ver.celex,
+    paiva: isoPv(ver.date),
+    tulevat_paivat: (ver.future ?? []).map((v) => isoPv(v.date)),
+    huomautus: ver.note || null,
+  };
+}
+
+/** Säädöksen perustiedot ja valittu versio (yhteinen artikla-, haku- ja tietonäkymille). */
+function saadosData(info, ver, lang) {
+  const ehdotus = info.celex.startsWith("5");
+  return {
+    lahde: lahde(eurlexUrl(ehdotus ? info.celex : ver.celex, lang)),
+    tunnus: shortId(info.celex),
+    celex: info.celex,
+    eli: info.eli ?? null,
+    nimi: info.title || shortId(info.celex),
+    nimen_kieli: info.titleLang,
+    voimassa: ehdotus ? null : info.inForce,
+    voimassaolo_paattyy: ehdotus ? null : isoPv(info.endOfValidity),
+    kieli: lang,
+    versio: versioData(info, ver),
+  };
+}
+
 /** Säädösviitteestä CELEX-numero. */
 async function resolveAct(args) {
   if (args.tyyppi && !TYPE_LETTER[args.tyyppi]) throw new UserError("Tyyppi on asetus, direktiivi tai paatos.");
@@ -267,6 +311,7 @@ async function resolveAct(args) {
   if (!found.length) {
     throw new UserError(
       `Säädöstä ${r.candidates.map(shortId).join(" / ")} ei löytynyt. Tarkista numero ja tyyppi, tai etsi nimellä hae_eu_saadoksia-työkalulla.`,
+      "ei_loydy",
     );
   }
   if (found.length > 1) {
@@ -318,11 +363,12 @@ async function loadDoc(celex, lang) {
       throw new UserError(
         `Tekstiä ${celex} ei ole saatavilla HTML-muodossa kielellä ${lang}. Osa vanhemmista alkuperäisistä teksteistä on julkaisutoimiston aineistossa vain PDF:nä. ` +
           `Kokeile konsolidoitua tekstiä (jätä versio pois), toista kieltä tai lue teksti EUR-Lexistä: ${eurlexUrl(celex, lang)}`,
+        "ei_loydy",
       );
     }
     // Sektori 6 = oikeuskäytäntö: tunnistetaan numeroidut kohdat ja tuomiolauselma.
     const idx = buildDocIndex(text, { judgment: celex.startsWith("6") });
-    if (!idx) throw new UserError(`Säädöksen ${celex} tekstiä ei voitu tulkita.`);
+    if (!idx) throw new UserError(`Säädöksen ${celex} tekstiä ei voitu tulkita.`, "lahde");
     const shards = [[]];
     const starts = [0];
     let n = 0;
@@ -442,7 +488,7 @@ async function loadAct(args) {
   if (hit) return { lang, ...hit };
   const celex = await resolveAct(args);
   const [info, versions] = await Promise.all([workInfo(celex, lang), consolidatedVersions(celex)]);
-  if (!info) throw new UserError(`Säädöksen ${celex} tietoja ei löytynyt.`);
+  if (!info) throw new UserError(`Säädöksen ${celex} tietoja ei löytynyt.`, "ei_loydy");
   await putDerived([[key, { celex, info, versions }]], ACT_TTL);
   return { lang, celex, info, versions };
 }
@@ -463,16 +509,19 @@ async function haeEuSaadoksia(args) {
     page,
   });
   if (rows === null) throw new UserError("Anna hakusana.");
+  const data = { lahde: lahde(eurlexEtusivu(lang)), sivu: page, lisaa: rows.length > 10, saadokset: [], huomautus: null };
   if (!rows.length) {
-    return page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan vartaloa (esim. \"tietosuoj\"), vähempiä sanoja tai vain_voimassa=false.";
+    const text = page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan vartaloa (esim. \"tietosuoj\"), vähempiä sanoja tai vain_voimassa=false.";
+    return { text, data: { ...data, huomautus: text } };
   }
+  data.saadokset = rows.slice(0, 10).map((r) => ({ tunnus: shortId(r.celex), celex: r.celex, paiva: isoPv(r.date), voimassa: r.inForce, nimi: r.title }));
   const lines = rows.slice(0, 10).map(
     (r) => `${shortId(r.celex)} (CELEX ${r.celex}), ${fmtDate(r.date)}${r.inForce === false ? ", EI voimassa" : ""}\n  ${r.title.slice(0, 400)}`,
   );
   let out = `EU-säädökset (sivu ${page}, uusimmasta vanhimpaan):\n\n` + lines.join("\n\n");
   if (rows.length > 10) out += `\n\nLisää tuloksia: hae sivu ${page + 1}.`;
   out += "\n\nHae tiedot eu_saados_tiedot-työkalulla tai teksti hae_eu_artikla-työkalulla (saados: CELEX-numero).";
-  return out;
+  return { text: out, data };
 }
 
 async function euSaadosTiedot(args) {
@@ -507,13 +556,27 @@ async function euSaadosTiedot(args) {
     for (const r of repealing.slice(0, 5)) out.push(`- ${shortId(r.celex)} (${fmtDate(r.date)})${r.title ? `: ${r.title.slice(0, 200)}` : ""}`);
   }
   const b = doc.base;
+  const toc = await doc.toc();
   out.push(
     "",
     `Rakenne: ${b.articles.length} artiklaa, ${b.annexes.length} liitettä${b.recitals.length ? `, ${b.recitals.length} johdanto-osan perustelukappaletta` : ""}.`,
     "Sisällys:",
-    (await doc.toc()) || "(sisällysluetteloa ei saatu muodostettua)",
+    toc || "(sisällysluetteloa ei saatu muodostettua)",
   );
-  return clip(out.join("\n"));
+  const nyt = today();
+  const data = {
+    ...saadosData(info, ver, lang),
+    annettu: isoPv(info.date),
+    voimaantulo: info.entryIntoForce.map(isoPv),
+    konsolidoidut_versiot: versions.slice(0, 12).map((v) => ({ paiva: isoPv(v.date), celex: v.celex, voimassa: !(v.date > nyt) })),
+    konsolidoituja_yhteensa: versions.length,
+    muuttavat: amending.slice(0, 15).map((r) => ({ tunnus: shortId(r.celex), paiva: isoPv(r.date), nimi: r.title ?? null })),
+    muuttavia_yhteensa: amending.length,
+    kumoavat: repealing.slice(0, 5).map((r) => ({ tunnus: shortId(r.celex), paiva: isoPv(r.date), nimi: r.title ?? null })),
+    rakenne: { artikloja: b.articles.length, liitteita: b.annexes.length, perustelukappaleita: b.recitals.length },
+    sisallys: toc || null,
+  };
+  return { text: clip(out.join("\n")), data };
 }
 
 async function haeEuArtikla(args) {
@@ -538,6 +601,7 @@ async function haeEuArtikla(args) {
     throw new UserError(
       `${names[what]} ${args[what]} ei löytynyt tekstistä (${ver.kind === "consolidated" ? `konsolidoitu ${fmtDate(ver.date)}` : "alkuperäinen"}). ` +
         (avail.length ? `Saatavilla: ${avail.join(", ")}.` : "Tekstistä ei tunnistettu tällaisia osia."),
+      "ei_loydy",
     );
   }
   let paras = await doc.paras(item.parts);
@@ -546,7 +610,15 @@ async function haeEuArtikla(args) {
   const out = [header(info, ver, lang), "", text];
   const legend = legendFor(b, text);
   if (legend) out.push("", legend);
-  return clip(out.join("\n"));
+  const data = {
+    ...saadosData(info, ver, lang),
+    osa: what,
+    numero: String(item.n),
+    otsikko: what === "johdanto_kappale" ? null : item.title || null,
+    teksti: text,
+    muutosmerkinnat: legend || null,
+  };
+  return { text: clip(out.join("\n")), data };
 }
 
 async function etsiEuSaadoksesta(args) {
@@ -576,7 +648,8 @@ async function etsiEuSaadoksesta(args) {
     out.push(`Osumat hakusanalle "${q}" (${hits.length}${hits.length >= 30 ? "+, näytetään 30" : ""}):`);
     for (const h of hits) out.push("", h.where, `  ${h.text}`);
   }
-  return clip(out.join("\n"));
+  const data = { ...saadosData(info, ver, lang), hakusana: q, osumat: hits.map((h) => ({ kohta: h.where, ote: h.text })), lisaa: hits.length >= 30 };
+  return { text: clip(out.join("\n")), data };
 }
 
 // ---------- Oikeuskäytäntö ----------
@@ -615,13 +688,27 @@ async function haeEuTuomioita(args) {
   } else {
     throw new UserError("Anna säädös (ja halutessasi artikla) tai hakusana.");
   }
+  const data = { lahde: lahde(eurlexEtusivu(lang)), otsikko: heading, sivu: page, lisaa: rows.length > 10, tuomiot: [], huomautus: null };
   if (!rows.length) {
-    return page > 1
-      ? "Ei enempää tuloksia."
-      : args.saados
-        ? "Tuomioita ei löytynyt. Tulkintatiedot ovat julkaisutoimiston luokittelua; kokeile ilman artiklaa tai hakusanalla."
-        : "Ei osumia. Kokeile sanan vartaloa tai asianosaisen nimeä.";
+    const text =
+      page > 1
+        ? "Ei enempää tuloksia."
+        : args.saados
+          ? "Tuomioita ei löytynyt. Tulkintatiedot ovat julkaisutoimiston luokittelua; kokeile ilman artiklaa tai hakusanalla."
+          : "Ei osumia. Kokeile sanan vartaloa tai asianosaisen nimeä.";
+    return { text, data: { ...data, huomautus: text } };
   }
+  data.tuomiot = rows.slice(0, 10).map((r) => {
+    const t = caseTitleParts(r.title);
+    return {
+      asianumero: caseNumber(r.jc),
+      paiva: isoPv(r.date),
+      ecli: r.ecli || null,
+      nimi: t.head,
+      asiasanat: t.rest.join(" ") || null,
+      tulkitut_kohdat: [...new Set((r.locations ?? []).map(fmtLocation))],
+    };
+  });
   const lines = rows.slice(0, 10).map((r) => {
     const t = caseTitleParts(r.title);
     const locs = r.locations?.length ? `\n  Tulkitut kohdat: ${[...new Set(r.locations.map(fmtLocation))].join("; ")}` : "";
@@ -630,7 +717,7 @@ async function haeEuTuomioita(args) {
   let out = `${heading} (sivu ${page}, uusimmasta vanhimpaan):\n\n${lines.join("\n\n")}`;
   if (rows.length > 10) out += `\n\nLisää tuloksia: hae sivu ${page + 1}.`;
   out += "\n\nHae tuomio eu_tuomio-työkalulla (asianumero).";
-  return out;
+  return { text: out, data };
 }
 
 async function resolveCase(args) {
@@ -638,11 +725,11 @@ async function resolveCase(args) {
   if (r.error) throw new UserError(r.error);
   if (r.ecli) {
     const c = await celexByEcli(r.ecli);
-    if (!c) throw new UserError(`Tuomiota ${r.ecli} ei löytynyt.`);
+    if (!c) throw new UserError(`Tuomiota ${r.ecli} ei löytynyt.`, "ei_loydy");
     return c;
   }
   const found = await existing(r.candidates);
-  if (!found.length) throw new UserError(`Tuomiota tai määräystä ${args.tuomio} ei löytynyt. Tarkista asianumero, tai etsi hae_eu_tuomioita-työkalulla.`);
+  if (!found.length) throw new UserError(`Tuomiota tai määräystä ${args.tuomio} ei löytynyt. Tarkista asianumero, tai etsi hae_eu_tuomioita-työkalulla.`, "ei_loydy");
   return found[0];
 }
 
@@ -663,11 +750,29 @@ async function euTuomio(args) {
   const lang = asLang(args.kieli);
   const celex = await resolveCase(args);
   const [info, doc] = await Promise.all([caseInfo(celex, lang), loadDoc(celex, lang)]);
-  if (!info) throw new UserError(`Tuomion ${celex} tietoja ei löytynyt.`);
+  if (!info) throw new UserError(`Tuomion ${celex} tietoja ei löytynyt.`, "ei_loydy");
   const b = doc.base;
   const j = b.judgment;
   const t = caseTitleParts(info.title);
   const out = [`${t.head}${t.rest.length ? ` ${t.rest.join(" ")}` : ""}`.slice(0, 600)];
+  const data = {
+    lahde: lahde(eurlexUrl(celex, lang)),
+    asianumero: caseNumber(celex),
+    celex,
+    ecli: info.ecli ?? null,
+    annettu: isoPv(info.date),
+    nimi: out[0],
+    tulkitut_saannot: locationsText(info.interprets),
+    nakyma: "yleiskatsaus",
+    tuomiolauselma: null,
+    kohtia_yhteensa: null,
+    rakenne: [],
+    pyydetyt_kohdat: null,
+    hakusana: null,
+    osumat: [],
+    osumia_yli_rajan: false,
+    teksti: null,
+  };
   out.push(`Asia ${caseNumber(celex)}, CELEX ${celex}${info.ecli ? `, ${info.ecli}` : ""}${info.date ? `, annettu ${fmtDate(info.date)}` : ""}.`);
   const locs = locationsText(info.interprets);
   if (locs.length) out.push(`Tulkitut säännökset (julkaisutoimiston luokittelu): ${locs.join(" | ")}`);
@@ -676,20 +781,23 @@ async function euTuomio(args) {
     // Määräykset ja vanhat tuomiot voivat olla rakenteeltaan erilaisia: koko teksti.
     const all = await doc.paras([[0, b.nParas]]);
     out.push(all.join("\n"));
-    return clip(out.join("\n"));
+    return { text: clip(out.join("\n")), data: { ...data, nakyma: "koko_teksti", teksti: all.join("\n") } };
   }
   const N = j.jp.length;
   const paraRange = (n) => [j.jp[n - 1], n < N ? j.jp[n] : j.op ? j.op[0] : b.nParas];
 
   if (args.kohdat) {
     const nums = parseRanges(args.kohdat).filter((n) => n >= 1 && n <= N);
-    if (!nums.length) throw new UserError(`Tuomiossa on kohdat 1–${N}.`);
-    if (nums.length > 60) throw new UserError("Enintään 60 kohtaa kerralla.");
+    if (!nums.length) throw new UserError(`Tuomiossa on kohdat 1–${N}.`, "ei_loydy");
+    if (nums.length > 60) throw new UserError("Enintään 60 kohtaa kerralla.", "raja");
     const ranges = nums.map(paraRange);
     const texts = await doc.paras(ranges);
     // Kohtien väliin osuvat väliotsikot näkyvät tekstissä sellaisinaan.
     out.push(`Kohdat ${args.kohdat}:`, "", texts.join("\n"));
-    return clip(out.join("\n"));
+    return {
+      text: clip(out.join("\n")),
+      data: { ...data, nakyma: "kohdat", kohtia_yhteensa: N, pyydetyt_kohdat: String(args.kohdat), teksti: texts.join("\n") },
+    };
   }
 
   if (args.hakusana) {
@@ -703,20 +811,26 @@ async function euTuomio(args) {
     }
     const ql = q.toLowerCase();
     const hits = [];
+    const osumat = [];
     for (let i = 0; i < all.length && hits.length < 30; i++) {
       const k = all[i].toLowerCase().indexOf(ql);
       if (k === -1) continue;
       const start = Math.max(0, k - 120);
       const where = numAt[i] ? `kohta ${numAt[i]}` : j.op && i >= j.op[0] && i < j.op[1] ? "tuomiolauselma" : "muu teksti";
       hits.push(`${where}: ${start > 0 ? "…" : ""}${all[i].slice(start, k + q.length + 160)}…`);
+      osumat.push({ kohta: where, ote: `${start > 0 ? "…" : ""}${all[i].slice(start, k + q.length + 160)}…` });
     }
     out.push(hits.length ? `Osumat hakusanalle "${q}" (${hits.length}${hits.length >= 30 ? "+" : ""}):\n\n${hits.join("\n\n")}` : `Hakusanaa "${q}" ei löytynyt.`);
-    return clip(out.join("\n"));
+    return {
+      text: clip(out.join("\n")),
+      data: { ...data, nakyma: "haku", kohtia_yhteensa: N, hakusana: q, osumat, osumia_yli_rajan: hits.length >= 30 },
+    };
   }
 
   if (j.op) {
     const op = await doc.paras([j.op]);
     out.push("Tuomiolauselma:", op.join("\n"));
+    data.tuomiolauselma = op.join("\n");
   } else {
     out.push("(Tuomiolauselmaa ei tunnistettu tekstistä.)");
   }
@@ -725,16 +839,14 @@ async function euTuomio(args) {
     const k = j.jp.findIndex((x) => x > i);
     return k === -1 ? null : k + 1;
   };
-  const heads = j.headings
+  const headObjs = j.headings
     .filter(([i]) => i > (j.jp[0] ?? 0) - 1)
-    .map(([i, h]) => {
-      const n = firstNumAfter(i);
-      return n ? `- ${h} (kohdasta ${n})` : null;
-    })
-    .filter(Boolean);
+    .map(([i, h]) => ({ otsikko: h, alkaa_kohdasta: firstNumAfter(i) }))
+    .filter((x) => x.alkaa_kohdasta);
+  const heads = headObjs.map((x) => `- ${x.otsikko} (kohdasta ${x.alkaa_kohdasta})`);
   out.push("", `Tuomiossa on ${N} numeroitua kohtaa. Hae kohtia kohdat-parametrilla (esim. "1-10") tai etsi hakusana-parametrilla.`);
   if (heads.length) out.push("Rakenne:", ...heads.slice(0, 60));
-  return clip(out.join("\n"));
+  return { text: clip(out.join("\n")), data: { ...data, kohtia_yhteensa: N, rakenne: headObjs.slice(0, 60) } };
 }
 
 // ---------- Komission säädösehdotukset ----------
@@ -754,7 +866,7 @@ async function resolveProposal(v) {
   const cands = /^5\d{4}(PC|DC)\d{4}/.test(up) ? [up] : parseComRef(raw);
   if (!cands) throw new UserError(`Ehdotusta "${raw}" ei tunnistettu. Anna muodossa "COM(2021) 206" tai CELEX-numerona (52021PC0206).`);
   const found = await existing(cands);
-  if (!found.length) throw new UserError(`Asiakirjaa ${cands.map(shortId)[0]} ei löytynyt. Etsi ehdotuksia hae_eu_ehdotuksia-työkalulla.`);
+  if (!found.length) throw new UserError(`Asiakirjaa ${cands.map(shortId)[0]} ei löytynyt. Etsi ehdotuksia hae_eu_ehdotuksia-työkalulla.`, "ei_loydy");
   return found[0];
 }
 
@@ -767,7 +879,20 @@ async function haeEuEhdotuksia(args) {
   if (!args.hakusana && !from && !to && !tila) throw new UserError("Anna hakusana, vuosi tai tila (esim. tila: vireilla).");
   const page = Math.max(1, Number.parseInt(args.sivu, 10) || 1);
   const rows = await searchProposals({ words: args.hakusana, from, to, tila, lang, page });
-  if (!rows.length) return page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan vartaloa (esim. \"kosmeettis\"), toista sanaa tai laajempaa vuosiväliä.";
+  const data = { lahde: lahde(eurlexEtusivu(lang)), sivu: page, lisaa: rows.length > 10, ehdotukset: [], huomautus: null };
+  if (!rows.length) {
+    const text = page > 1 ? "Ei enempää tuloksia." : "Ei osumia. Kokeile sanan vartaloa (esim. \"kosmeettis\"), toista sanaa tai laajempaa vuosiväliä.";
+    return { text, data: { ...data, huomautus: text } };
+  }
+  data.ehdotukset = rows.slice(0, 10).map((r) => ({
+    tunnus: shortId(r.celex),
+    celex: r.celex,
+    paiva: isoPv(r.date),
+    menettelyt: r.procs,
+    tila: r.status.length ? STATUS_FI[r.status[0]] ?? r.status[0] : null,
+    hyvaksytyt_saadokset: r.adopted.map(shortId),
+    nimi: String(r.title).replace(/\s+/g, " "),
+  }));
   const out = [`Komission säädösehdotukset (sivu ${page}, uusimmasta vanhimpaan):`, ""];
   for (const r of rows.slice(0, 10)) {
     const bits = [fmtDate(r.date), r.procs.length ? `menettely ${r.procs.join(", ")}` : null, r.status.length ? STATUS_FI[r.status[0]] ?? r.status[0] : null, r.adopted.length ? `säädös ${r.adopted.map(shortId).join(", ")}` : null].filter(Boolean);
@@ -776,27 +901,29 @@ async function haeEuEhdotuksia(args) {
   }
   if (rows.length > 10) out.push("", `Lisää tuloksia: sivu ${page + 1}.`);
   out.push("", "Menettelyn vaiheet eu_ehdotus-työkalulla; ehdotuksen artiklat hae_eu_artikla-työkalulla (saados: \"COM(vuosi) numero\"). Vanhoilla ehdotuksilla menettelytietoja ei aina ole.");
-  return clip(out.join("\n"));
+  return { text: clip(out.join("\n")), data };
 }
 
 async function euEhdotus(args) {
   const lang = asLang(args.kieli);
   const celex = await resolveProposal(args.ehdotus);
   const info = await proposalInfo(celex, lang);
-  if (!info) throw new UserError(`Ehdotuksen ${shortId(celex)} tietoja ei löytynyt.`);
+  if (!info) throw new UserError(`Ehdotuksen ${shortId(celex)} tietoja ei löytynyt.`, "ei_loydy");
   const out = [String(info.title).replace(/\s+/g, " ").trim() || shortId(celex)];
   out.push(`Tunnus: ${shortId(celex)}, CELEX ${celex}${info.titleLang !== lang ? " (nimi englanniksi; kieliversiota ei ole)" : ""}.`);
   if (info.date) out.push(`Annettu: ${fmtDate(info.date)}${info.dg ? `, valmistellut ${info.dg}` : ""}.`);
   if (info.procedure) out.push(`Menettely: ${info.procedure}${info.procedureType ? `, ${lc1(info.procedureType)}` : ""}.`);
   const st = info.withdrawn ? "peruttu" : info.statusLabel ?? STATUS_FI[info.status] ?? null;
   if (st) out.push(`Tila: ${lc1(st)}${info.adoptedDate && info.status === "PROP_ADOPTED" ? ` (${fmtDate(info.adoptedDate)})` : ""}.`);
+  let names = {};
   if (info.adopted.length) {
-    const names = await titles(info.adopted, lang).catch(() => ({}));
+    names = await titles(info.adopted, lang).catch(() => ({}));
     out.push("", "Hyväksytty säädös:", ...info.adopted.map((c) => `- ${shortId(c)} (CELEX ${c})${names[c] ? `: ${names[c].slice(0, 250)}` : ""}`));
     out.push("Voimassa oleva teksti: hae_eu_artikla tai eu_saados_tiedot hyväksytyn säädöksen numerolla.");
   }
   if (info.amends.length) out.push("", `Ehdotus muuttaisi säädöksiä (${info.amends.length}): ${info.amends.slice(0, 30).map(shortId).join(", ")}${info.amends.length > 30 ? " …" : ""}`);
 
+  const vaiheet = [];
   if (info.events.length) {
     // Toistuvat samanlaiset vaiheet (esim. neuvoston valmisteluelinten käsittelyt) tiivistetään.
     const all = args.kaikki_vaiheet === true;
@@ -807,6 +934,7 @@ async function euEhdotus(args) {
     const flush = () => {
       if (!prev) return;
       lines.push(`- ${fmtDate(first)}${count > 1 ? `–${fmtDate(prev.date)} (${count} kertaa)` : ""} ${prev.label ?? prev.code}${prev.inst ? ` [${prev.inst}]` : ""}`);
+      vaiheet.push({ alkaa: isoPv(first), paattyy: count > 1 ? isoPv(prev.date) : null, kertaa: count, nimi: prev.label ?? prev.code, toimielin: prev.inst ?? null });
     };
     for (const e of info.events) {
       if (!all && prev && prev.code === e.code) {
@@ -829,7 +957,28 @@ async function euEhdotus(args) {
   out.push(`Lähde: ${eurlexUrl(celex, lang)}`);
   const pu = procUrl(info.procedure, lang);
   if (pu) out.push(`Menettely EUR-Lexissä: ${pu}`);
-  return clip(out.join("\n"));
+  const data = {
+    lahde: lahde(eurlexUrl(celex, lang)),
+    tunnus: shortId(celex),
+    celex,
+    nimi: String(info.title).replace(/\s+/g, " ").trim() || shortId(celex),
+    nimen_kieli: info.titleLang,
+    kieli: lang,
+    annettu: isoPv(info.date),
+    valmistellut: info.dg ?? null,
+    menettely: info.procedure ?? null,
+    menettelyn_tyyppi: info.procedureType ? lc1(info.procedureType) : null,
+    tila: st ? lc1(st) : null,
+    hyvaksytty_paiva: info.adoptedDate && info.status === "PROP_ADOPTED" ? isoPv(info.adoptedDate) : null,
+    hyvaksytyt_saadokset: info.adopted.map((c) => ({ tunnus: shortId(c), celex: c, nimi: names[c] ? names[c].slice(0, 250) : null })),
+    muuttaisi: info.amends.slice(0, 30).map(shortId),
+    muuttaisi_yhteensa: info.amends.length,
+    vaiheet,
+    vaiheita_yhteensa: info.events.length,
+    menettely_linkki: pu,
+    huomautus: PROPOSAL_NOTE,
+  };
+  return { text: clip(out.join("\n")), data };
 }
 
 // ---------- Safety Gate ----------
@@ -853,6 +1002,34 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
+const measureTexts = (a) =>
+  a.measures.map((m) =>
+    m.ordered === null ? m.measure : `${m.measure} (${m.ordered ? "viranomaisen määräämä" : "toimijan oma"}${m.operator ? `, ${m.operator.toLowerCase()}` : ""}${m.from ? `, ${m.from}` : ""})`,
+  );
+
+function alertData(a) {
+  return {
+    numero: a.caseNumber ?? null,
+    paiva: a.date,
+    kategoria: a.category ?? null,
+    tuote: a.product ?? null,
+    merkki: a.brand ?? null,
+    nimi: a.name ?? null,
+    malli: a.model ?? null,
+    viivakoodi: a.barcode ?? null,
+    era: a.batch ?? null,
+    kuvaus: a.description ?? null,
+    riskitaso: a.level ?? null,
+    riskin_tyyppi: a.riskType ?? null,
+    vaara: a.danger ?? null,
+    toimenpiteet: measureTexts(a),
+    verkkokauppa: a.trader ?? null,
+    ilmoittaja: a.notifying ?? null,
+    alkuperamaa: a.origin ?? null,
+    linkki: a.link ?? null,
+  };
+}
+
 function alertText(a) {
   const lines = [`${a.caseNumber ?? "(ei numeroa)"} · ${fmtDate(a.date)} · ${a.category ?? ""}`];
   const what = [a.product, a.brand && `merkki ${a.brand}`, a.name && a.name !== a.product ? `nimi ${a.name}` : null, a.model && `malli ${a.model}`].filter(Boolean);
@@ -862,9 +1039,7 @@ function alertText(a) {
   if (a.description) lines.push(`Kuvaus: ${trimTo(a.description, 300)}`);
   lines.push(`Riski: ${[a.level, a.riskType].filter(Boolean).join(", ")}`);
   if (a.danger) lines.push(`Vaara: ${trimTo(a.danger, 600)}`);
-  const ms = a.measures.map((m) =>
-    m.ordered === null ? m.measure : `${m.measure} (${m.ordered ? "viranomaisen määräämä" : "toimijan oma"}${m.operator ? `, ${m.operator.toLowerCase()}` : ""}${m.from ? `, ${m.from}` : ""})`,
-  );
+  const ms = measureTexts(a);
   if (ms.length) lines.push(`Toimenpiteet: ${trimTo(ms.join("; "), 600)}`);
   if (a.trader) lines.push(`Verkkokauppa: ${trimTo(a.trader, 200)}`);
   lines.push(`Ilmoittaja: ${a.notifying ?? "?"} · alkuperämaa: ${a.origin ?? "?"}`);
@@ -892,13 +1067,28 @@ async function tuotevaroitukset(args) {
   });
   const span = `${fmtDate(reports.at(-1).date)}–${fmtDate(reports[0].date)} (${reports.length} viikkoraporttia, ${all.length} hälytystä)`;
   const filt = [q && `hakusana "${args.hakusana}"`, cat && `kategoria "${args.kategoria}"`, country && `ilmoittajamaa "${args.maa}"`].filter(Boolean).join(", ");
+  const data = {
+    lahde: lahde(SG_SEARCH_URL, "EU Safety Gate (Euroopan komissio), viikkoraportit, avoin data CC0"),
+    jakso: { alkaa: isoPv(reports.at(-1).date), paattyy: isoPv(reports[0].date), raportteja: reports.length, halytyksia_yhteensa: all.length },
+    suodattimet: { hakusana: q ? String(args.hakusana).trim() : null, kategoria: cat ? String(args.kategoria).trim() : null, maa: country ? String(args.maa).trim() : null },
+    osumia: hits.length,
+    halytykset: [],
+    haku_verkossa: SG_SEARCH_URL,
+    huomautus: null,
+  };
   if (!hits.length) {
-    return [`Safety Gate ${span}${filt ? `, ${filt}` : ""}: ei osumia.`, weeks < 52 ? "Laajenna tarvittaessa viikkoja-parametrilla (enintään 52)." : null, `Haku verkossa: ${SG_SEARCH_URL}`, SG_SOURCE].filter(Boolean).join("\n");
+    data.huomautus = `Safety Gate ${span}${filt ? `, ${filt}` : ""}: ei osumia.`;
+    return {
+      text: [`Safety Gate ${span}${filt ? `, ${filt}` : ""}: ei osumia.`, weeks < 52 ? "Laajenna tarvittaessa viikkoja-parametrilla (enintään 52)." : null, `Haku verkossa: ${SG_SEARCH_URL}`, SG_SOURCE].filter(Boolean).join("\n"),
+      data,
+    };
   }
+  data.halytykset = hits.slice(0, MAX_ALERTS).map(alertData);
+  data.huomautus = "Hälytys koskee juuri kuvattua tuotetta (merkki, malli, erä); saman tuotetyypin muut tuotteet eivät ole sen kohteena.";
   const out = [`Safety Gate ${span}${filt ? `, ${filt}` : ""}: ${hits.length} ${hits.length === 1 ? "hälytys" : "hälytystä"}${hits.length > MAX_ALERTS ? `, näytetään ${MAX_ALERTS} uusinta` : ""}.`, ""];
   out.push(hits.slice(0, MAX_ALERTS).map(alertText).join("\n\n"));
   out.push("", "Hälytys koskee juuri kuvattua tuotetta (merkki, malli, erä); saman tuotetyypin muut tuotteet eivät ole sen kohteena.", SG_SOURCE);
-  return clip(out.join("\n"));
+  return { text: clip(out.join("\n")), data };
 }
 
 // ---------- EUDAMED ----------
@@ -908,8 +1098,47 @@ const MAX_DEVICES = 40;
 
 const flag = (v) => Number(v) === 1;
 
+const deviceName = (d) => (d.TRADE_NAME && d.DEVICE_NAME && d.TRADE_NAME !== d.DEVICE_NAME ? `${d.TRADE_NAME} (${d.DEVICE_NAME})` : d.TRADE_NAME ?? d.DEVICE_NAME ?? "(nimetön)");
+
+/** Laitteen ominaisuuksien luettelo (teksti ja rakenne käyttävät samaa). */
+const deviceFlags = (d) =>
+  [
+    flag(d.STERILE) && "steriili",
+    flag(d.STERILIZATION) && "steriloitava ennen käyttöä",
+    flag(d.REUSABLE) && "uudelleenkäytettävä",
+    flag(d.IMPLANTABLE) && "implantoitava",
+    flag(d.ACTIVE) && "aktiivinen laite",
+    flag(d.MEASURING_FUNCTION) && "mittaustoiminto",
+    flag(d.LATEX) && "sisältää lateksia",
+    flag(d.CMR_SUBSTANCE) && "sisältää CMR-aineita",
+    flag(d.ENDOCRINE_DISRUPTOR) && "sisältää hormonitoimintaa häiritseviä aineita",
+    flag(d.MEDICINAL_PRODUCT) && "sisältää lääkeaineen",
+  ].filter(Boolean);
+
+function deviceData(d, refs) {
+  const leg = refText(refs, "APPLICABLE_LEGISLATION_ID", d.APPLICABLE_LEGISLATION_ID);
+  return {
+    udi_di: String(d.PRIMARY_DI ?? ""),
+    basic_udi: d.BASIC_UDI ?? null,
+    nimi: deviceName(d),
+    malli: d.DEVICE_MODEL ?? null,
+    tuotenumero: d.REFERENCE ?? null,
+    valmistaja: d.MF_NAME ?? null,
+    valmistaja_srn: d.MF_SRN ?? null,
+    valtuutettu_edustaja: d.AR_NAME ?? null,
+    valtuutetun_srn: d.AR_SRN ?? null,
+    riskiluokka: refText(refs, "RISK_CLASS_ID", d.RISK_CLASS_ID),
+    saados: leg ? `${leg}${d.DEVICE_CRITERION === "LEGACY" ? " (direktiivin mukainen ns. legacy-laite)" : ""}` : null,
+    markkinatila: refText(refs, "DEVICE_STATUS_TYPE_ID", d.DEVICE_STATUS_TYPE_ID),
+    ensimmainen_markkinamaa: refText(refs, "PLACED_ON_THE_MARKET_ID", d.PLACED_ON_THE_MARKET_ID),
+    emdn: d.NOMENCLATURE_CODE ? String(d.NOMENCLATURE_CODE).trim() : null,
+    erityinen_tyyppi: refText(refs, "SPECIAL_DEVICE_TYPE_ID", d.SPECIAL_DEVICE_TYPE_ID),
+    ominaisuudet: deviceFlags(d),
+  };
+}
+
 function deviceText(d, refs, full = true) {
-  const name = d.TRADE_NAME && d.DEVICE_NAME && d.TRADE_NAME !== d.DEVICE_NAME ? `${d.TRADE_NAME} (${d.DEVICE_NAME})` : d.TRADE_NAME ?? d.DEVICE_NAME ?? "(nimetön)";
+  const name = deviceName(d);
   const head = [name, d.DEVICE_MODEL && `malli ${d.DEVICE_MODEL}`, d.REFERENCE && `tuotenro ${d.REFERENCE}`].filter(Boolean).join(", ");
   const risk = refText(refs, "RISK_CLASS_ID", d.RISK_CLASS_ID);
   const leg = refText(refs, "APPLICABLE_LEGISLATION_ID", d.APPLICABLE_LEGISLATION_ID);
@@ -926,28 +1155,34 @@ function deviceText(d, refs, full = true) {
   if (d.NOMENCLATURE_CODE) lines.push(`EMDN-nimikkeistökoodi: ${String(d.NOMENCLATURE_CODE).trim()}`);
   const special = refText(refs, "SPECIAL_DEVICE_TYPE_ID", d.SPECIAL_DEVICE_TYPE_ID);
   if (special) lines.push(`Erityinen laitetyyppi: ${special}`);
-  const flags = [
-    flag(d.STERILE) && "steriili",
-    flag(d.STERILIZATION) && "steriloitava ennen käyttöä",
-    flag(d.REUSABLE) && "uudelleenkäytettävä",
-    flag(d.IMPLANTABLE) && "implantoitava",
-    flag(d.ACTIVE) && "aktiivinen laite",
-    flag(d.MEASURING_FUNCTION) && "mittaustoiminto",
-    flag(d.LATEX) && "sisältää lateksia",
-    flag(d.CMR_SUBSTANCE) && "sisältää CMR-aineita",
-    flag(d.ENDOCRINE_DISRUPTOR) && "sisältää hormonitoimintaa häiritseviä aineita",
-    flag(d.MEDICINAL_PRODUCT) && "sisältää lääkeaineen",
-  ].filter(Boolean);
+  const flags = deviceFlags(d);
   if (flags.length) lines.push(`Ominaisuudet: ${flags.join(", ")}`);
   return lines.join("\n");
 }
 
-function actorText(a) {
-  const type = ACTOR_TYPES_FI[a.ACTOR_TYPE] ?? a.ACTOR_TYPE;
-  const addr = [[a.ACT_ADDR_STREET_NAME, a.ACT_ADDR_BUILDING_NUMBER].filter(Boolean).join(" "), [a.ACT_ADDR_POSTAL_ZONE, a.ACT_ADDR_CITY_NAME].filter(Boolean).join(" "), a.ACT_ADDR_COUNTRY_NAME]
+const actorAddress = (a) =>
+  [[a.ACT_ADDR_STREET_NAME, a.ACT_ADDR_BUILDING_NUMBER].filter(Boolean).join(" "), [a.ACT_ADDR_POSTAL_ZONE, a.ACT_ADDR_CITY_NAME].filter(Boolean).join(" "), a.ACT_ADDR_COUNTRY_NAME]
     .filter(Boolean)
     .join(", ")
     .replace(/\s{2,}/g, " ");
+
+function actorData(a) {
+  return {
+    nimi: String(a.NAME ?? ""),
+    lyhenne: a.ABBREVIATED_NAME && a.ABBREVIATED_NAME !== a.NAME ? a.ABBREVIATED_NAME : null,
+    tyyppi: ACTOR_TYPES_FI[a.ACTOR_TYPE] ?? a.ACTOR_TYPE ?? null,
+    srn: String(a.ACTOR_ID ?? ""),
+    tila: a.STATUS ? (a.STATUS === "Active" ? "aktiivinen" : a.STATUS) : null,
+    alv_tunnus: a.EUROPEAN_VAT_NUMBER ?? null,
+    osoite: actorAddress(a) || null,
+    puhelin: a.ACT_TELEPHONE ?? null,
+    verkkosivu: a.ACT_WEBSITE ?? null,
+  };
+}
+
+function actorText(a) {
+  const type = ACTOR_TYPES_FI[a.ACTOR_TYPE] ?? a.ACTOR_TYPE;
+  const addr = actorAddress(a);
   const lines = [`${a.NAME}${a.ABBREVIATED_NAME && a.ABBREVIATED_NAME !== a.NAME ? ` (${a.ABBREVIATED_NAME})` : ""} · ${type} · SRN ${a.ACTOR_ID}`];
   const more = [a.STATUS && `tila ${a.STATUS === "Active" ? "aktiivinen" : a.STATUS}`, a.EUROPEAN_VAT_NUMBER && `ALV-tunnus ${a.EUROPEAN_VAT_NUMBER}`].filter(Boolean);
   if (more.length) lines.push(more.join(" · "));
@@ -973,36 +1208,60 @@ async function euLaiterekisteri(args) {
   const basic = String(args.basic_udi ?? "").trim();
   const srn = String(args.srn ?? "").trim();
   const name = String(args.valmistaja ?? "").trim();
+  const data = {
+    lahde: lahde(EUDAMED_SEARCH_URL, "EUDAMED (Euroopan komissio), julkinen rajapinta"),
+    haku: di || basic ? "laite" : srn ? "toimija" : "toimijat",
+    toimija: null,
+    toimijat: [],
+    toimijoita_yhteensa: null,
+    laitteita_yhteensa: null,
+    laitteet: [],
+    haku_verkossa: EUDAMED_SEARCH_URL,
+    huomautus: null,
+  };
 
   if (di || basic) {
     const [rows, refs] = await Promise.all([di ? devicesByUdi(di) : devicesByBasicUdi(basic), eudamedRefs()]);
-    if (!rows.length) return [`${di ? `UDI-DI ${di}` : `Basic UDI-DI ${basic}`}: ei laitetta EUDAMEDissa.`, EUDAMED_NOTE, `Haku verkossa: ${EUDAMED_SEARCH_URL}`, EUDAMED_SOURCE].join("\n");
+    data.laitteita_yhteensa = rows.length;
+    if (!rows.length) {
+      data.huomautus = `${di ? `UDI-DI ${di}` : `Basic UDI-DI ${basic}`}: ei laitetta EUDAMEDissa. ${EUDAMED_NOTE}`;
+      return { text: [`${di ? `UDI-DI ${di}` : `Basic UDI-DI ${basic}`}: ei laitetta EUDAMEDissa.`, EUDAMED_NOTE, `Haku verkossa: ${EUDAMED_SEARCH_URL}`, EUDAMED_SOURCE].join("\n"), data };
+    }
     const shown = rows.slice(0, di ? 5 : MAX_DEVICES);
+    data.laitteet = shown.map((d) => deviceData(d, refs));
     const out = [rows.length > 1 ? `${rows.length} laitetta:` : "Laite:", "", shown.map((d) => deviceText(d, refs, rows.length <= 5)).join(rows.length <= 5 ? "\n\n" : "\n")];
     if (rows.length > shown.length) out.push(`… ja ${rows.length - shown.length} muuta.`);
     out.push("", `Haku verkossa: ${EUDAMED_SEARCH_URL}`, EUDAMED_SOURCE);
-    return clip(out.join("\n"));
+    return { text: clip(out.join("\n")), data };
   }
 
   if (srn) {
     if (!/^[A-Z]{2}-[A-Z]{2}-\d{6,}$/i.test(srn)) throw new UserError("SRN-tunnus on muotoa MAA-TYYPPI-NUMERO, esim. FI-MF-000006499.");
     const [actor, devices, refs] = await Promise.all([actorBySrn(srn), /-(MF|PR)-/i.test(srn) ? devicesByManufacturer(srn) : Promise.resolve(null), eudamedRefs()]);
-    if (!actor) return [`SRN ${srn.toUpperCase()}: toimijaa ei löytynyt EUDAMEDista.`, EUDAMED_SOURCE].join("\n");
+    if (!actor) {
+      data.huomautus = `SRN ${srn.toUpperCase()}: toimijaa ei löytynyt EUDAMEDista.`;
+      return { text: [`SRN ${srn.toUpperCase()}: toimijaa ei löytynyt EUDAMEDista.`, EUDAMED_SOURCE].join("\n"), data };
+    }
+    data.toimija = actorData(actor);
     const out = [actorText(actor)];
     if (devices) {
       const f = foldText(args.laite).trim();
       const list = f ? devices.filter((d) => [d.TRADE_NAME, d.DEVICE_NAME, d.DEVICE_MODEL, d.REFERENCE].map(foldText).join(" ").includes(f)) : devices;
       out.push("", `Rekisteröityjä laitteita ${devices.length}${f ? `, joista hakuun "${args.laite}" osuu ${list.length}` : ""}.`);
+      data.laitteita_yhteensa = list.length;
+      data.huomautus = `Rekisteröityjä laitteita ${devices.length}${f ? `, joista hakuun "${args.laite}" osuu ${list.length}` : ""}. ${EUDAMED_NOTE}`;
       if (list.length) {
         const shown = list.slice(0, MAX_DEVICES);
+        data.laitteet = shown.map((d) => deviceData(d, refs));
         out.push(list.length <= 3 ? shown.map((d) => deviceText(d, refs)).join("\n\n") : shown.map((d) => deviceText(d, refs, false)).join("\n"));
         if (list.length > shown.length) out.push(`… ja ${list.length - shown.length} muuta. Rajaa laite-parametrilla tai hae yksittäinen laite udi_di-parametrilla.`);
       }
     } else {
       out.push("", "Laiteluettelo haetaan vain valmistajan (MF) tai toimenpidepakkauksen kokoajan (PR) tunnuksella.");
+      data.huomautus = `Laiteluettelo haetaan vain valmistajan (MF) tai toimenpidepakkauksen kokoajan (PR) tunnuksella. ${EUDAMED_NOTE}`;
     }
     out.push("", EUDAMED_NOTE, EUDAMED_SOURCE);
-    return clip(out.join("\n"));
+    return { text: clip(out.join("\n")), data };
   }
 
   if (name) {
@@ -1011,11 +1270,16 @@ async function euLaiterekisteri(args) {
     const all = await actorsByCountry(iso);
     const f = name.toLowerCase();
     const hits = all.filter((a) => `${a.NAME ?? ""} ${a.ABBREVIATED_NAME ?? ""}`.toLowerCase().includes(f));
-    if (!hits.length) return [`Maassa ${iso} ei ole EUDAMEDiin rekisteröityä toimijaa, jonka nimessä on "${name}" (${all.length} toimijaa läpikäyty).`, EUDAMED_NOTE, EUDAMED_SOURCE].join("\n");
+    data.toimijoita_yhteensa = hits.length;
+    if (!hits.length) {
+      data.huomautus = `Maassa ${iso} ei ole EUDAMEDiin rekisteröityä toimijaa, jonka nimessä on "${name}" (${all.length} toimijaa läpikäyty). ${EUDAMED_NOTE}`;
+      return { text: [`Maassa ${iso} ei ole EUDAMEDiin rekisteröityä toimijaa, jonka nimessä on "${name}" (${all.length} toimijaa läpikäyty).`, EUDAMED_NOTE, EUDAMED_SOURCE].join("\n"), data };
+    }
+    data.toimijat = hits.slice(0, 20).map(actorData);
     const out = [`${hits.length} ${hits.length === 1 ? "toimija" : "toimijaa"} (maa ${iso}, nimessä "${name}"):`, "", hits.slice(0, 20).map(actorText).join("\n\n")];
     if (hits.length > 20) out.push(`… ja ${hits.length - 20} muuta. Tarkenna nimeä.`);
     out.push("", "Hae valmistajan laitteet srn-parametrilla.", EUDAMED_SOURCE);
-    return clip(out.join("\n"));
+    return { text: clip(out.join("\n")), data };
   }
 
   throw new UserError("Anna udi_di, basic_udi, srn tai valmistaja (ja tarvittaessa maa).");
@@ -1034,18 +1298,47 @@ const HANDLERS = {
   eu_laiterekisteri: euLaiterekisteri,
 };
 
+/** Rakenteinen tulos: data sovitetaan skeemaan ja rajataan (teksti on jo muodostettu täydestä datasta). */
+function rakenne(name, data) {
+  const d = mahduta(sovita(data, TULOSSKEEMAT[name]));
+  if (d?.lahde) d.lahde.haettu = new Date().toISOString();
+  return d;
+}
+
+/** Rakenteinen virhe { virhe: { koodi, viesti } }; viesti on sama kuin virheen teksti. */
+export function virheTulos(name, teksti, koodi) {
+  const tulos = { isError: true, content: [{ type: "text", text: teksti }] };
+  if (TULOSSKEEMAT[name]) {
+    try {
+      tulos.structuredContent = rakenne(name, { virhe: { koodi, viesti: teksti } });
+    } catch {
+      tulos.structuredContent = { virhe: { koodi, viesti: String(teksti).slice(0, 2000) } };
+    }
+  }
+  return tulos;
+}
+
 export async function callTool(name, args = {}) {
   const fn = HANDLERS[name];
   if (!fn) return { isError: true, content: [{ type: "text", text: `Tuntematon työkalu: ${name}` }] };
+  let r;
   try {
-    return { content: [{ type: "text", text: await fn(args ?? {}) }] };
+    r = await fn(args ?? {});
   } catch (e) {
-    const msg =
+    const [msg, koodi] =
       e instanceof UserError
-        ? e.message
+        ? [e.message, e.koodi]
         : e instanceof SourceError
-          ? `${name === "tuotevaroitukset" ? "Safety Gate -palvelu" : name === "eu_laiterekisteri" ? "EUDAMED-rajapinta" : "EU:n julkaisutoimiston rajapinta"} ei vastannut (${e.message}). Yritä hetken päästä uudelleen.`
-          : `Odottamaton virhe: ${e?.message ?? e}`;
-    return { isError: true, content: [{ type: "text", text: msg }] };
+          ? [`${name === "tuotevaroitukset" ? "Safety Gate -palvelu" : name === "eu_laiterekisteri" ? "EUDAMED-rajapinta" : "EU:n julkaisutoimiston rajapinta"} ei vastannut (${e.message}). Yritä hetken päästä uudelleen.`, "lahde"]
+          : [`Odottamaton virhe: ${e?.message ?? e}`, "yleinen"];
+    return virheTulos(name, msg, koodi);
   }
+  const tulos = { content: [{ type: "text", text: r.text }] };
+  try {
+    tulos.structuredContent = rakenne(name, r.data);
+  } catch {
+    // Rakenteen muodostus epäonnistui: teksti säilyy, rakenne kertoo virheen (ei hiljaista puutetta).
+    tulos.structuredContent = { virhe: { koodi: "yleinen", viesti: "Rakenteisen tuloksen muodostus epäonnistui; katso teksti." } };
+  }
+  return tulos;
 }

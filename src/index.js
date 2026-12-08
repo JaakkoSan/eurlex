@@ -1,8 +1,8 @@
 // EUR-Lex MCP -palvelin (Streamable HTTP, tilaton, JSON-vastaukset) Cloudflare Workerissa.
 
-import { TOOLS, callTool } from "./tools.js";
+import { TOOLS, callTool, virheTulos } from "./tools.js";
 
-const SERVER_INFO = { name: "eurlex", version: "1.3.0" };
+const SERVER_INFO = { name: "eurlex", version: "1.4.0" };
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS = `Tämä liitin hakee EU-säädösten (asetukset, direktiivit, päätökset) ja EU-tuomioistuimen ratkaisujen sanatarkan tekstin ja tiedot EU:n julkaisutoimiston avoimesta tietokannasta (Cellar, sama aineisto kuin EUR-Lexissä).
@@ -122,18 +122,10 @@ async function handleMessage(msg, ctx = {}) {
     case "tools/list":
       return ok(msg.id, { tools: TOOLS });
     case "tools/call": {
-      if (!(await withinLimits(ctx))) {
-        return ok(msg.id, {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: "Liian monta hakua lyhyessä ajassa. Odota noin minuutti ja yritä uudelleen.",
-            },
-          ],
-        });
-      }
       const name = params?.name;
+      if (!(await withinLimits(ctx))) {
+        return ok(msg.id, virheTulos(name, "Liian monta hakua lyhyessä ajassa. Odota noin minuutti ja yritä uudelleen.", "raja"));
+      }
       const result = await callTool(name, params?.arguments ?? {});
       return ok(msg.id, result);
     }

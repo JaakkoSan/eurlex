@@ -24,4 +24,7 @@ check(tools.length > 0, `tools/list antaa työkaluja (${tools.length})`);
 check(new Set(tools.map((t) => t.name)).size === tools.length, "työkalujen nimet ovat yksilöllisiä");
 for (const t of tools) {
   check(!!t.name && !!t.description && t.inputSchema?.type === "object", `työkalu ${t.name}: nimi, kuvaus ja syöteskeema`);
+  check(t.outputSchema?.type === "object", `työkalu ${t.name}: tulosskeema (outputSchema)`);
 }
+// Rakenteinen tulos (korvikevastauksilla): ks. test/rakenne.mjs
+await import("./rakenne.mjs");

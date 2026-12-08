@@ -64,7 +64,8 @@ Säädöksen voi antaa numerona (`2016/679`, `93/13/ETY`, `asetus (EY) N:o 1907/
 
 - Työkalukutsuja rajoitetaan Cloudflaren Rate Limiting -sidonnoilla: 30 kutsua minuutissa per MCP-istunto ja 300 per IP-osoite.
 - Kaikilla työkaluilla on MCP-merkinnät `readOnlyHint: true` ja `destructiveHint: false`.
-- Yhden vastauksen enimmäispituus on 50 000 merkkiä.
+- Yhden vastauksen tekstin enimmäispituus on 50 000 merkkiä.
+- Jokaisella työkalulla on tulosskeema (`outputSchema`), ja vastauksessa on tekstin rinnalla rakenteinen tulos (`structuredContent`): lähde-olio `{ nimi, linkki, haettu }`, listat ja kentät nimettyinä. Rakenteinen tulos on tiivis: merkkijonot rajataan (artiklan, liitteen ja tuomion kohtien teksti 50 000 merkkiin, muut lyhyemmiksi) ja listat 50-200 alkioon. Virhe on `{ virhe: { koodi, viesti } }`, ja koodi on `syote`, `ei_loydy`, `raja`, `lahde` tai `yleinen`.
 
 ## Kehitys
 

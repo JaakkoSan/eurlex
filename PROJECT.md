@@ -9,6 +9,8 @@ Oma Claude-liitin EU-säädöksille ja EU-tuomioistuimen ratkaisuille. Tehty 31.
 - Ei tallennusta. Välimuisti vain Cloudflaren Cache API:ssa ja isolaatin muistissa.
 - Oletuksena uusin jo voimassa oleva konsolidoitu teksti; tulevat versiot merkitään näkyvästi.
 - Asiakirja jäsennetään kerran hakemistoksi ja tallennetaan osina (ilmaistason 10 ms CPU-raja). Osien määrä on rajattu, koska jokainen tallennus on alipyyntö (enintään 50).
+- Rakenteinen tulos (v1.4.0): jokaisella työkalulla on `outputSchema` (juuri `type: object`, `oneOf` onnistunut tulos tai `{ virhe }`) ja vastauksessa `structuredContent` tekstin rinnalla. Teksti muodostetaan täydestä datasta ennallaan, ja rakenteinen kopio sovitetaan skeemaan ja rajataan (merkkijono 300 merkkiä, nimet 1000, artiklan, liitteen ja tuomion kohtien teksti 50 000 eli sama raja kuin tekstitulosteessa, listat 50-200 alkiota; rajattu merkkijono päättyy merkkiin …). Virhekoodit: `syote`, `ei_loydy`, `raja`, `lahde`, `yleinen`; virheen `viesti` on sama kuin virheen teksti. Lähde-olio `{ nimi, linkki, haettu }`. Vapaat arvot (laji, tila, näkymä) ovat tavallisia merkkijonoja, eivät enumeja.
+- Rakenteinen tulos lisättiin olemassa olevaan MCP-koodiin (`src/index.js`, `src/tools.js`) eikä liitintä siirretty yhteiseen runkoon: siirto olisi muuttanut protokollakäyttäytymistä (Origin-tarkistus, syötteen tarkistus ennen hakua, virhetekstit), ja tekstitulosteiden piti pysyä täsmälleen ennallaan.
 - Uudelleenkäytön ehdot: komission päätös 2011/833/EU (luettu Cellarista 31.10.2026): uudelleenkäyttö sallittu kaupallisesti ja ei-kaupallisesti maksutta (4 ja 9 artikla), ehtoina lähteen mainitseminen ja merkityksen vääristämättä jättäminen (6 artikla).
 
 ## Rakenne
@@ -18,9 +20,11 @@ Oma Claude-liitin EU-säädöksille ja EU-tuomioistuimen ratkaisuille. Tehty 31.
 - `src/cellar.js`: säädös- ja tuomioviitteen tulkinta, SPARQL-kyselyt, asiakirjan haku
 - `src/doc.js`: XHTML/HTML-asiakirjan jäsennys kappaleiksi ja hakemistoksi (artiklat, johdanto-osa, liitteet, sisällysluettelo, muutosmerkintöjen selite; tuomioista numeroidut kohdat, väliotsikot ja tuomiolauselma)
 - `src/products.js`: Safety Gate -viikkoraporttien ja EUDAMED-rajapinnan haku ja jäsennys
+- `src/skeemat.js`: rakenteisen tuloksen skeemat (outputSchema), sovitus skeemaan ja rajaus
 - `src/http.js`: HTTP, Cache API ja isolaatin muistivälimuisti
 - `src/xml.js`: pieni XML-jäsennin (sama kuin Finlex-liittimessä)
-- `test/smoke.mjs`: savutesti oikeaa rajapintaa vasten
+- `test/smoke.mjs`: savutesti oikeaa rajapintaa vasten (myös rakenteisen tuloksen tarkistus)
+- `test/offline.mjs` ja `test/rakenne.mjs`: verkottomat tarkistukset (työkalumäärittelyt, rakenteinen tulos korvikevastauksilla, sovitus ja rajaus)
 
 ## Muutokset
 
@@ -29,3 +33,4 @@ Oma Claude-liitin EU-säädöksille ja EU-tuomioistuimen ratkaisuille. Tehty 31.
 - 31.10.2026 v1.1.0: EU-tuomioistuimen ratkaisut: hae_eu_tuomioita (tulkitun säädöksen ja artiklan mukaan tai otsikon sanoilla) ja eu_tuomio (tuomiolauselma, kohdat, sanahaku). Ennen vuotta 1999 annettujen asetusten numero kahdella vuosinumerolla (N:o 2913/92).
 - 1.11.2026 v1.2.0: tuotevaroitukset (EU Safety Gate -viikkoraportit suomeksi, haku sanalla, viivakoodilla, tuoteluokalla ja ilmoittajamaalla) ja eu_laiterekisteri (EUDAMEDin julkinen rajapinta: laite UDI-DI:llä, toimija ja laitteet SRN:llä, toimijahaku nimellä). CosIngille ei löytynyt virallista avointa lähdettä, joten se jätettiin pois.
 - 1.11.2026 v1.3.0: komission säädösehdotukset: hae_eu_ehdotuksia ja eu_ehdotus (menettely, tila, vaiheet, hyväksytty säädös, muutettavat säädökset). hae_eu_artikla ja etsi_eu_saadoksesta toimivat COM-tunnuksella; eu_saados_tiedot ohjaa ehdotuksen eu_ehdotus-näkymään. Monitiedostoiset kieliversiot (Cellarin 300-vastaus) yhdistetään.
+- 8.12.2026 v1.4.0: rakenteinen tulos (`structuredContent` ja `outputSchema`) kaikille kymmenelle työkalulle; tekstitulosteet ennallaan (vertailu vanhaan koodiin 205 kutsulla, 0 eroa). Virhe- ja tyhjät tulokset myös rakenteisina.
