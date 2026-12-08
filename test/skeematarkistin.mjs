@@ -14,7 +14,7 @@ export function tarkista(skeema, arvo, polku = "$") {
   }
   if (skeema.oneOf) {
     const hyvat = skeema.oneOf.filter((a) => tarkista(a, arvo, polku).length === 0).length;
-    if (hyvat < 1) virheet.push(`${polku}: ei oneOf-haaraa`);
+    if (hyvat !== 1) virheet.push(`${polku}: ei oneOf-haaraa`);
     return virheet;
   }
   if (skeema.type && !tyyppiOn(skeema.type)) return [`${polku}: tyyppi ${skeema.type}, arvo ${JSON.stringify(arvo)?.slice(0, 60)}`];

@@ -26,7 +26,7 @@ import {
 } from "./cellar.js";
 import { buildDocIndex, DOC_INDEX_VERSION } from "./doc.js";
 import { getDerived, putDerived, SourceError } from "./http.js";
-import { TULOSSKEEMAT, sovita } from "./skeemat.js";
+import { TULOSSKEEMAT, sovita, mahduta } from "./skeemat.js";
 import {
   sgReports,
   sgReport,
@@ -1300,7 +1300,7 @@ const HANDLERS = {
 
 /** Rakenteinen tulos: data sovitetaan skeemaan ja rajataan (teksti on jo muodostettu täydestä datasta). */
 function rakenne(name, data) {
-  const d = sovita(data, TULOSSKEEMAT[name]);
+  const d = mahduta(sovita(data, TULOSSKEEMAT[name]));
   if (d?.lahde) d.lahde.haettu = new Date().toISOString();
   return d;
 }
@@ -1308,10 +1308,12 @@ function rakenne(name, data) {
 /** Rakenteinen virhe { virhe: { koodi, viesti } }; viesti on sama kuin virheen teksti. */
 export function virheTulos(name, teksti, koodi) {
   const tulos = { isError: true, content: [{ type: "text", text: teksti }] };
-  try {
-    if (TULOSSKEEMAT[name]) tulos.structuredContent = rakenne(name, { virhe: { koodi, viesti: teksti } });
-  } catch {
-    // Rakenne on lisätieto: sen virhe ei saa estää tekstiä.
+  if (TULOSSKEEMAT[name]) {
+    try {
+      tulos.structuredContent = rakenne(name, { virhe: { koodi, viesti: teksti } });
+    } catch {
+      tulos.structuredContent = { virhe: { koodi, viesti: String(teksti).slice(0, 2000) } };
+    }
   }
   return tulos;
 }
@@ -1335,7 +1337,8 @@ export async function callTool(name, args = {}) {
   try {
     tulos.structuredContent = rakenne(name, r.data);
   } catch {
-    // Rakenne on lisätieto: sen virhe ei saa estää tekstiä (testit varmistavat, että rakenne syntyy).
+    // Rakenteen muodostus epäonnistui: teksti säilyy, rakenne kertoo virheen (ei hiljaista puutetta).
+    tulos.structuredContent = { virhe: { koodi: "yleinen", viesti: "Rakenteisen tuloksen muodostus epäonnistui; katso teksti." } };
   }
   return tulos;
 }

@@ -70,6 +70,6 @@ for (const [name, args, pred] of cases) {
   // Rakenteinen tulos: skeeman mukainen, lähde-olio mukana, rakenne ei sisällä enempää kuin tekstin 50 000 merkin raja sallii.
   const v = r.structuredContent ? tarkista(skeemat.get(name), r.structuredContent) : ["ei structuredContentia"];
   check(v.length === 0 && (r.isError || (r.structuredContent.lahde?.nimi && r.structuredContent.lahde?.linkki && r.structuredContent.lahde?.haettu)), `  rakenne ${name}: skeeman mukainen ja lähde ${v.slice(0, 2).join("; ")}`);
-  check(JSON.stringify(r.structuredContent ?? {}).length < 200_000, `  rakenne ${name}: koko rajattu`);
+  check(JSON.stringify(r.structuredContent ?? {}).length < 65_000, `  rakenne ${name}: koko rajattu`);
   if (show || !pred(r.text)) console.log(r.text.slice(0, 2500), "\n------");
 }

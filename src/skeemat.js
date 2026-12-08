@@ -255,8 +255,22 @@ const AVAIN_RAJAT = {
   asiasanat: 600,
   osoite: 600,
   huomautus: 1000,
+  muutosmerkinnat: 5000,
 };
-const LISTA_RAJAT = { vaiheet: 200, konsolidoidut_versiot: 200, osumat: 100, halytykset: 100, laitteet: 100, toimijat: 100, saadokset: 50, tuomiot: 50, ehdotukset: 50 };
+const LISTA_RAJAT = {
+  saadokset: 50,
+  toimenpiteet: 10,
+  tulkitut_saannot: 50,
+  tulkitut_kohdat: 30,
+  rakenne: 50,
+  ominaisuudet: 20,
+  tulevat_paivat: 20,
+  menettelyt: 10,
+  hyvaksytyt_saadokset: 20,
+  muuttaisi: 30,
+  muuttavat: 15,
+  kumoavat: 5,
+  voimaantulo: 10, vaiheet: 200, konsolidoidut_versiot: 200, osumat: 100, halytykset: 100, laitteet: 100, toimijat: 100, tuomiot: 50, ehdotukset: 50 };
 const URL_AVAIN = /(^|_)(url|linkki|linkki_verkossa|haku_verkossa)$/;
 
 const onTavallinenOlio = (x) => x !== null && typeof x === "object" && Object.getPrototypeOf(x) === Object.prototype;
@@ -288,6 +302,11 @@ export function sovita(v, skeema, avain = "") {
   if (v === undefined || v === null) return v === undefined ? null : v;
   const nullable = sallii(skeema, "null");
   const s = haara(skeema, v);
+  // Skeema ei salli taulukkoa tai oliota (esim. lähde antoi skalaarin tilalle rakenteen): merkkijonoksi tai null.
+  if (s && (s.type || s.anyOf) && ((Array.isArray(v) && s.type !== "array") || (onTavallinenOlio(v) && s.type !== "object"))) {
+    if (s.type === "string") return raja(avain, JSON.stringify(v) ?? "");
+    return nullable ? null : s.type === "boolean" ? false : s.type === "integer" || s.type === "number" ? 0 : null;
+  }
   if (Array.isArray(v)) return v.slice(0, LISTA_RAJAT[avain] ?? MAX_LISTA).map((x) => sovita(x, s?.items, avain));
   if (onTavallinenOlio(v)) {
     const o = {};
@@ -307,4 +326,35 @@ export function sovita(v, skeema, avain = "") {
     if (luku && typeof v === "number") return Number.isFinite(v) ? (s.type === "integer" ? Math.trunc(v) : v) : nullable ? null : 0;
   }
   return v;
+}
+
+// ---------- Kokonaisbudjetti ----------
+
+export const BUDJETTI = 60_000;
+const SUOJATTU = "teksti"; // artiklan, liitteen tai tuomion kohtien teksti saa pysyä 50 000 merkin rajassa
+
+function kerays(x, avain, ylempi, ulos) {
+  if (typeof x === "string") ulos.push({ laji: "s", ylempi, avain, koko: x.length, suojattu: avain === SUOJATTU });
+  else if (Array.isArray(x)) {
+    ulos.push({ laji: "a", ylempi, avain, koko: JSON.stringify(x).length, n: x.length });
+    x.forEach((y, i) => kerays(y, i, x, ulos));
+  } else if (x && typeof x === "object") for (const [k, y] of Object.entries(x)) kerays(y, k, x, ulos);
+}
+
+/** Lyhentää pisimpiä kenttiä ja listoja, kunnes tulos mahtuu budjettiin (lähde, virhe ja lyhyet kentät säilyvät). */
+export function mahduta(d, budjetti = BUDJETTI) {
+  for (let i = 0; i < 400 && JSON.stringify(d).length > budjetti; i++) {
+    const ehdokkaat = [];
+    kerays(d, null, null, ehdokkaat);
+    const sopivat = ehdokkaat.filter((e) => e.ylempi && ((e.laji === "s" && e.koko > 100) || (e.laji === "a" && e.n > 1)));
+    const vapaat = sopivat.filter((e) => !e.suojattu);
+    const e = (vapaat.length ? vapaat : sopivat).sort((a, b) => b.koko - a.koko)[0];
+    if (!e) break;
+    if (e.laji === "a") e.ylempi[e.avain] = e.ylempi[e.avain].slice(0, Math.ceil(e.n / 2));
+    else {
+      const arvo = e.ylempi[e.avain];
+      e.ylempi[e.avain] = `${arvo.replace(/…$/, "").slice(0, Math.max(100, Math.floor(arvo.length / 2)))}…`;
+    }
+  }
+  return d;
 }

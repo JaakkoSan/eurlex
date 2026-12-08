@@ -2,7 +2,7 @@
 // Safety Gate ja EUDAMED ajetaan korvikevastauksilla; sovitus, rajaus ja virhemuoto yksikkötestataan suoraan.
 // Cellar-työkalujen rakenne tarkistetaan live-savutestissä (node test/smoke.mjs).
 import { TOOLS, callTool } from "../src/tools.js";
-import { TULOSSKEEMAT, sovita, VIRHEKOODIT } from "../src/skeemat.js";
+import { TULOSSKEEMAT, sovita, mahduta, VIRHEKOODIT } from "../src/skeemat.js";
 import { tarkista } from "./skeematarkistin.mjs";
 
 function check(cond, label) {
@@ -120,6 +120,63 @@ for (const t of TOOLS) {
   check(lista.virhe.viesti.length === 2001, "sovita: virheen viesti rajattu 2000 merkkiin");
   const iso2 = sovita({ saadokset: Array.from({ length: 500 }, (_, i) => ({ tunnus: String(i), celex: "c", paiva: null, voimassa: null, nimi: "n" })), lahde: { nimi: "a", linkki: "b", haettu: "c" }, sivu: "2", lisaa: true, huomautus: null }, TULOSSKEEMAT.hae_eu_saadoksia);
   check(iso2.saadokset.length === 50 && iso2.sivu === 2, "sovita: lista rajattu ja merkkijono -> kokonaisluku");
+}
+
+// 6. Ääriarvot kaikille työkaluille: skeemasta muodostettu täysi data (150 000 merkin kentät, 500 alkion listat)
+{
+  const taytto = (sk, avain = "") => {
+    if (sk.anyOf) return taytto(sk.anyOf.find((a) => a.type !== "null") ?? sk.anyOf[0], avain);
+    if (sk.type === "string") return "x".repeat(150_000);
+    if (sk.type === "integer") return 7;
+    if (sk.type === "boolean") return true;
+    if (sk.type === "array") return Array.from({ length: 500 }, () => taytto(sk.items, avain));
+    if (sk.type === "object") return Object.fromEntries(Object.entries(sk.properties ?? {}).map(([k, v]) => [k, taytto(v, k)]));
+    return null;
+  };
+  for (const [nimi, sk] of Object.entries(TULOSSKEEMAT)) {
+    for (const [i, haara] of sk.oneOf.filter((h) => !h.properties?.virhe).entries()) {
+      const d = mahduta(sovita(taytto(haara), sk));
+      const koko = JSON.stringify(d).length;
+      const v = tarkista(sk, d);
+      check(koko <= 60_000 && v.length === 0 && (d.lahde?.nimi ?? "x").length > 0, `${nimi}[${i}]: 150 000 merkin kentät ja 500 alkion listat mahtuvat budjettiin (${koko} merkkiä) ${v.slice(0, 2)}`);
+    }
+  }
+  const pitkaVirhe = mahduta(sovita({ virhe: { koodi: "yleinen", viesti: "v".repeat(150_000) } }, TULOSSKEEMAT.eu_tuomio));
+  check(JSON.stringify(pitkaVirhe).length <= 60_000 && pitkaVirhe.virhe.koodi === "yleinen", "virheen viesti mahtuu budjettiin");
+}
+
+// 7. Rakenne skalaarikentässä: merkkijonoksi tai null (EUDAMED-kentät, joiden tyyppi poikkeaa)
+{
+  const sk = TULOSSKEEMAT.eu_laiterekisteri;
+  const d = sovita(
+    {
+      lahde: { nimi: "a", linkki: "b", haettu: "c" },
+      haku: "toimijat",
+      toimija: null,
+      toimijat: [{ nimi: { a: 1 }, lyhenne: { b: 2 }, tyyppi: ["x"], srn: ["FI"], tila: ["Active"], alv_tunnus: null, osoite: { k: "v" }, puhelin: [1, 2], verkkosivu: null }],
+      toimijoita_yhteensa: { n: 1 },
+      laitteita_yhteensa: [3],
+      laitteet: [{ udi_di: 5, basic_udi: null, nimi: "n", malli: { m: 1 }, tuotenumero: null, valmistaja: null, valmistaja_srn: null, valtuutettu_edustaja: null, valtuutetun_srn: null, riskiluokka: null, saados: null, markkinatila: null, ensimmainen_markkinamaa: null, emdn: null, erityinen_tyyppi: null, ominaisuudet: [] }],
+      haku_verkossa: "u",
+      huomautus: { h: 1 },
+    },
+    sk,
+  );
+  const t = d.toimijat[0];
+  check(t.nimi === '{"a":1}' && t.lyhenne === '{"b":2}' && t.tila === '["Active"]' && t.alv_tunnus === null, "sovita: olio tai lista merkkijonokentässä -> JSON-merkkijono");
+  check(d.toimijoita_yhteensa === null && d.laitteita_yhteensa === null && d.laitteet[0].malli === '{"m":1}', "sovita: olio tai lista lukukentässä -> null, malli -> merkkijono");
+  const alku = tarkista(sk, d);
+  check(alku.length === 0, `sovita: skalaarisovituksen jälkeen skeeman mukainen ${alku.slice(0, 3)}`);
+}
+
+// 8. EUDAMED-vastaus odottamattomilla tyypeillä kulkee työkalun läpi skeeman mukaisena
+{
+  toimijat.push({ ACTOR_ID: "FI-MF-000000002", VERSION: 1, NAME: "Outo Oy", ABBREVIATED_NAME: { x: 1 }, ACTOR_TYPE: "Manufacturer", STATUS: ["Active"] });
+  laitteet.push({ PRIMARY_DI: 55, VERSION_NUMBER: 1, DEVICE_MODEL: { a: 1 }, TRADE_NAME: "T", MF_SRN: "FI-MF-000000001" });
+  const r = await kutsu("eu_laiterekisteri", { valmistaja: "outo", maa: "FI" });
+  check(!r.isError && sk("eu_laiterekisteri", r).length === 0, `eu_laiterekisteri: odottamattomat kenttätyypit -> skeeman mukainen ${sk("eu_laiterekisteri", r).slice(0, 2)}`);
+  const l = await kutsu("eu_laiterekisteri", { udi_di: "55" });
+  check(!l.isError && sk("eu_laiterekisteri", l).length === 0 && l.structuredContent.laitteet[0].malli === '{"a":1}', "eu_laiterekisteri: DEVICE_MODEL-olio -> merkkijono");
 }
 
 globalThis.fetch = alkuperainenFetch;
