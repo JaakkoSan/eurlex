@@ -1,0 +1,33 @@
+# CodeRabbit-asetukset (H110/pilvireitit: jokaisella reposta on asetustiedosto). Skeema: https://docs.coderabbit.ai/reference/configuration
+language: "en-US"
+tone_instructions: "Kirjoita kaikki palaute suomeksi: selkeää ja lyhyttä, oikein taivutettua kieltä. Ei emojeja, ei ajatusviivoja (lukuvälit sallittu). Kerro löydöksen syy ja korjaus."
+early_access: false
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - ".*"
+  path_filters:
+    - "!**/package-lock.json"
+    - "!**/*.lock"
+    - "!**/node_modules/**"
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Tarkista muutos repon omia sääntöjä vasten (CLAUDE.md): ei salaisuuksia koodissa tai lokissa,
+        ei henkilötietoja eikä asiakasdataa, käyttäjälle näkyvät tekstit suomeksi.
+        Älä hyväksy tai hylkää: kerro löydökset, päätöksen tekee tarkastaja.
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "CLAUDE.md"
+      - "**/CLAUDE.md"
+chat:
+  auto_reply: false
