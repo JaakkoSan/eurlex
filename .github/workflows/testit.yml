@@ -32,3 +32,4 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node test/offline.mjs
+      - run: node test/runko.mjs
