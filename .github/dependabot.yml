@@ -1,0 +1,33 @@
+# Riippuvuuspäivitykset kerran kuussa ja ryhmiteltynä (yhteinen pohja, soklo-paasessio tyokalut/pohjat_jaa.py).
+# Pienet ja korjauspäivitykset tulevat yhtenä PR:nä per ekosysteemi; tietoturvapäivitykset (esim. ws) tulevat heti,
+# mutta niin ikään yhtenä ryhmä-PR:nä. Pääversion nosto on oma PR:nsä.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      npm-paivitykset:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      npm-tietoturva:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 3
+    groups:
+      actions-paivitykset:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      actions-tietoturva:
+        applies-to: security-updates
+        patterns: ["*"]
