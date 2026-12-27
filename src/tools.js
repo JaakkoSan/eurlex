@@ -1133,7 +1133,7 @@ function toIso2(v) {
 }
 
 const EUDAMED_NOTE =
-  "EUDAMED sisältää vain rekisteröidyt toimijat, ja haku vaatii tarkan tunnuksen tai nimen osan. Suomessa toimivaltainen viranomainen on Fimea.";
+  "Tämä liitin hakee EUDAMEDista vain rekisteröityjen toimijoiden tietoja, ja haku vaatii tarkan tunnuksen tai nimen osan. Suomessa toimivaltainen viranomainen on Fimea.";
 
 // Komission rajapinnasta poistui laitehaku joulukuussa 2026 (ks. products.js).
 const NO_DEVICES = `Laitteita ei voi hakea tällä liittimellä: komission koneellinen rajapinta antaa enää vain toimijat. Hae laite EUDAMEDin verkkosivulta: ${EUDAMED_SEARCH_URL}`;

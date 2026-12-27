@@ -4,7 +4,7 @@
 //              (Accept: application/xhtml+xml, Accept-Language: fin)
 //   SPARQL:    https://publications.europa.eu/webapi/rdf/sparql
 
-import { fetchText, memoGet, memoSet } from "./http.js";
+import { fetchText, memoGet, memoSet, SourceError } from "./http.js";
 
 const RESOURCE = "https://publications.europa.eu/resource/celex/";
 const SPARQL = "https://publications.europa.eu/webapi/rdf/sparql";
@@ -102,7 +102,8 @@ async function sparql(query, ttl = 6 * 3600) {
   const hit = memoGet(url);
   if (hit !== undefined) return hit;
   const text = await fetchText(url, { ttl, headers: { Accept: "application/sparql-results+json" } });
-  if (text === null) return [];
+  // SPARQL-osoitteen 404 on lähdevirhe, ei tyhjä tulos.
+  if (text === null) throw new SourceError("Lähde vastasi 404", 404);
   const data = JSON.parse(text);
   const rows = data.results.bindings.map((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.value])));
   if (ttl > 0) memoSet(url, rows, ttl);
@@ -119,7 +120,12 @@ async function sparqlFull(query, complete, ttl = 6 * 3600) {
   if (hit !== undefined) return hit;
   let rows;
   for (let i = 0; i < FULL_ATTEMPTS; i++) {
-    rows = await sparql(query, 0);
+    try {
+      rows = await sparql(query, 0);
+    } catch (e) {
+      if (!rows) throw e; // jo saatu osatulos säilyy, jos lisäyritys epäonnistuu
+      break;
+    }
     if (complete(rows)) {
       memoSet(key, rows, ttl);
       break;
