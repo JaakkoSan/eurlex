@@ -59,8 +59,8 @@ const cases = [
   ["tuotevaroitukset", { kategoria: "kosmetiikka", viikkoja: 4 }, (t) => /\nSR\/\d+\/\d+ · /.test(t) && t.includes("Kosmetiikka") && t.includes("CC0")],
   ["tuotevaroitukset", { hakusana: "zzqxw-ei-ole", viikkoja: 1 }, (t) => t.includes("ei osumia")],
   ["eu_laiterekisteri", { valmistaja: "planmeca" }, (t) => t.includes("FI-MF-000006499") && t.includes("valmistaja")],
-  ["eu_laiterekisteri", { srn: "FI-MF-000006499", laite: "compact" }, (t) => t.includes("UDI-DI") && t.includes("MDR")],
-  ["eu_laiterekisteri", { udi_di: "00840682119696" }, (t) => t.includes("GE Healthcare Finland Oy") && t.includes("Riskiluokka: I luokka")],
+  ["eu_laiterekisteri", { srn: "FI-MF-000006499", laite: "compact" }, (t) => t.includes("Planmeca Oy") && t.includes("Laitteita ei voi hakea") && t.includes("https://ec.europa.eu/tools/eudamed/#/screen/search-device")],
+  ["eu_laiterekisteri", { udi_di: "00840682119696" }, (t) => t.includes("ei tarkistettu") && !t.includes("ei laitetta") && t.includes("https://ec.europa.eu/tools/eudamed/#/screen/search-device")],
 ];
 
 for (const [name, args, pred] of cases) {

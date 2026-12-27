@@ -1,6 +1,6 @@
 # eurlex-mcp
 
-Claude-liitin (MCP-palvelin), joka hakee EU-säädösten (asetukset, direktiivit, päätökset) ja EU-tuomioistuimen ratkaisujen sanatarkan tekstin ja tiedot EU:n julkaisutoimiston avoimesta tietokannasta (Cellar). Aineisto on sama kuin EUR-Lexissä. Lisäksi EU:n tuoterekistereistä vaarallisten kulutustuotteiden hälytykset (Safety Gate) ja lääkinnällisten laitteiden tiedot (EUDAMED). Toimii Cloudflare Workerina, ei tallenna mitään eikä tarvitse API-avaimia tai rekisteröitymistä.
+Claude-liitin (MCP-palvelin), joka hakee EU-säädösten (asetukset, direktiivit, päätökset) ja EU-tuomioistuimen ratkaisujen sanatarkan tekstin ja tiedot EU:n julkaisutoimiston avoimesta tietokannasta (Cellar). Aineisto on sama kuin EUR-Lexissä. Lisäksi EU:n tuoterekistereistä vaarallisten kulutustuotteiden hälytykset (Safety Gate) ja lääkinnällisten laitteiden toimijatiedot (EUDAMED). Toimii Cloudflare Workerina, ei tallenna mitään eikä tarvitse API-avaimia tai rekisteröitymistä.
 
 ## Työkalut
 
@@ -15,7 +15,7 @@ Claude-liitin (MCP-palvelin), joka hakee EU-säädösten (asetukset, direktiivit
 | `hae_eu_ehdotuksia` | Komission säädösehdotusten (COM) haku nimen sanoilla, vuosilla ja tilalla (vireillä, hyväksytty); menettelytunnus ja hyväksytty säädös |
 | `eu_ehdotus` | Ehdotuksen tiedot: menettely ja sen tyyppi, tila, valmistellut pääosasto, hyväksytty säädös, muutettavat säädökset ja käsittelyn vaiheet |
 | `tuotevaroitukset` | EU Safety Gate -hälytykset vaarallisista kulutustuotteista suomeksi: haku sanalla tai viivakoodilla, tuoteluokalla ja ilmoittajamaalla viimeisimmistä viikkoraporteista |
-| `eu_laiterekisteri` | EUDAMED: lääkinnällisen laitteen tiedot UDI-DI- tai Basic UDI-DI -tunnuksella, toimijan tiedot ja laitteet SRN-tunnuksella, toimijahaku nimellä ja maalla |
+| `eu_laiterekisteri` | EUDAMED: toimijan tiedot SRN-tunnuksella, toimijahaku nimellä ja maalla. Laitehakua ei ole (ks. alla): UDI-DI-kysely palauttaa linkin verkkohakuun |
 
 Säädöksen voi antaa numerona (`2016/679`, `93/13/ETY`, `asetus (EY) N:o 1907/2006`), CELEX-numerona (`32016R0679`) tai ELI-osoitteena. Komission ehdotuksen voi antaa COM-tunnuksena (`COM(2021) 206`), jolloin `hae_eu_artikla` ja `etsi_eu_saadoksesta` palauttavat ehdotuksen tekstiä. Kieli: suomi (oletus), ruotsi tai englanti.
 
@@ -43,7 +43,7 @@ Säädöksen voi antaa numerona (`2016/679`, `93/13/ETY`, `asetus (EY) N:o 1907/
 ## Tuoterekisterit
 
 - Safety Gate: viikkoraporttien XML (`https://ec.europa.eu/safety-gate-alerts/api/download/weeklyReport/list/xml/fi` ja raportin osoite luettelosta), suomeksi. Avoin data CC0 (data.europa.eu). Uusi raportti julkaistaan perjantaisin. Luettelo välimuistissa 6 h, julkaistu raportti 30 vrk. Haku käy läpi oletuksena 8 ja enintään 52 viimeisintä raporttia.
-- EUDAMED: komission julkinen rajapinta `https://api.datalake.sante.service.ec.europa.eu/eudamed/{actors|udi|reference}?api-version=v1.0&format=json`, ei avainta. Suodattimet ovat tarkkoja kenttiä (`PRIMARY_DI`, `BASIC_UDI`, `MF_SRN`, `ACTOR_ID`, `ACT_COUNTRY_ISO2_CODE`), joten laitteen nimellä ei voi hakea ilman toimijaa. Rajapinta palauttaa saman tietueen useana kopiona; uusin versio pidetään. Riskiluokka, säädös ja markkinatila suomeksi viitetiedoista (`reference`, `LANGUAGE=fi`). Toimijan vaatimusten noudattamisesta vastaavan henkilön (PRRC) nimeä ja sähköpostiosoitetta ei näytetä.
+- EUDAMED: komission julkinen rajapinta `https://api.datalake.sante.service.ec.europa.eu/eudamed/{actors|reference}?api-version=v1.0&format=json`, ei avainta. Laitehaku (`udi`) poistui joulukuussa 2026: laitteet saa vain koko aineiston päivittäisenä latauksena (yli 1 Gt, `eudamed-udi-full`), jota Worker ei käsittele. Verkkosivun sisäistä rajapintaa ei käytetä, koska se ohjaa koneellisen käytön viralliseen rajapintaan (429).
 - EUDAMEDin selainkäyttöliittymän sisäistä rajapintaa ei käytetä. Kosmeettisten aineiden CosIng-tietokannalle ei löytynyt virallista avointa rajapintaa tai latausta, joten se ei ole mukana.
 
 ## Oikeuskäytäntö
@@ -86,7 +86,7 @@ Cloudflare Workers Builds julkaisee automaattisesti pushista main-haaraan (`npx 
 - Tuomioiden haku kohdistuu otsikoihin ja julkaisutoimiston luokitteluun, ei koko tekstiin.
 - Direktiivi velvoittaa jäsenvaltioita; yksityisiin sovelletaan yleensä kansallista täytäntöönpanolakia.
 - Safety Gate -hälytys koskee kuvattua tuotetta, mallia ja erää. Hälytyksistä puuttuvat kuvat; linkki vie hälytyksen sivulle.
-- EUDAMEDissa ovat vain rekisteröidyt laitteet ja toimijat. Puuttuminen ei yksin tarkoita, ettei laite olisi markkinakelpoinen.
+- EUDAMEDissa ovat vain rekisteröidyt toimijat ja laitteet, ja liitin näyttää niistä vain toimijat.
 
 ## Lisenssi ja lähde
 

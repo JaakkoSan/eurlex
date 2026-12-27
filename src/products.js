@@ -4,10 +4,14 @@
 //   (data.europa.eu: XML-raportit CC0). Uusi raportti julkaistaan perjantaisin, myös suomeksi.
 // - EUDAMED (lääkinnällisten laitteiden tietokanta, asetukset (EU) 2017/745 ja 2017/746): julkinen API
 //   SANTE Data Platformissa https://api.datalake.sante.service.ec.europa.eu/eudamed (ei avainta, vain GET).
-//   Suodattimet ovat tarkkoja kenttävastaavuuksia (esim. PRIMARY_DI, MF_SRN, ACT_COUNTRY_ISO2_CODE);
+//   Suodattimet ovat tarkkoja kenttävastaavuuksia (esim. ACTOR_ID, ACT_COUNTRY_ISO2_CODE);
 //   tuntematon tai pienellä kirjoitettu parametri antaa virheen 500.
+//   Rajapinnassa on enää toimijat (actors) ja viitetiedot (reference): laitehaku (udi) poistui
+//   joulukuussa 2026 (todettu 27.12.2026, 404). Laitteet on saatavilla vain koko aineiston päivittäisenä
+//   latauksena (yli 1 Gt, API - EUDAMED UDI), jota Worker ei voi käsitellä. Julkisen verkkosivun omaa
+//   rajapintaa ei käytetä, koska se ohjaa koneellisen käytön viralliseen rajapintaan (429).
 
-import { fetchText } from "./http.js";
+import { fetchText, SourceError } from "./http.js";
 
 const SG = "https://ec.europa.eu/safety-gate-alerts/api/download/weeklyReport";
 const EUDAMED = "https://api.datalake.sante.service.ec.europa.eu/eudamed";
@@ -95,23 +99,11 @@ export async function sgReport(report) {
 async function eudamed(path, params) {
   const q = new URLSearchParams({ "api-version": "v1.0", format: "json", ...params });
   const txt = await fetchText(`${EUDAMED}/${path}?${q.toString()}`, { ttl: 86400 });
-  if (!txt) return [];
+  // 404 = koko osoite puuttuu (tyhjä haku palauttaa 200 ja tyhjän listan): ei saa näyttää "ei löytynyt".
+  if (!txt) throw new SourceError("Lähde vastasi 404", 404);
   const d = JSON.parse(txt);
   return Array.isArray(d.value) ? d.value : [];
 }
-
-let refMemo = null;
-
-/** Viitetiedot suomeksi. Sama ID voi esiintyä eri koodeilla, joten avain on "KOODI:ID". */
-export async function eudamedRefs() {
-  if (refMemo && refMemo.exp > Date.now()) return refMemo.map;
-  const rows = await eudamed("reference", { LANGUAGE: "fi" });
-  const map = new Map(rows.map((r) => [`${r.CODE}:${Number(r.ID)}`, String(r.VALUE ?? "").replace(/ /g, " ")]));
-  refMemo = { map, exp: Date.now() + 6 * 3600_000 };
-  return map;
-}
-
-export const refText = (refs, code, id) => (id === null || id === undefined ? null : refs.get(`${code}:${Number(id)}`) ?? null);
 
 /** Rajapinta palauttaa saman tietueen useana kopiona; pidetään uusin versio. */
 function latest(rows, key, ver) {
@@ -126,9 +118,6 @@ function latest(rows, key, ver) {
 
 export const actorsByCountry = async (iso2) => latest(await eudamed("actors", { ACT_COUNTRY_ISO2_CODE: iso2.toUpperCase() }), "ACTOR_ID", "VERSION");
 export const actorBySrn = async (srn) => latest(await eudamed("actors", { ACTOR_ID: srn.toUpperCase() }), "ACTOR_ID", "VERSION")[0] ?? null;
-export const devicesByManufacturer = async (srn) => latest(await eudamed("udi", { MF_SRN: srn.toUpperCase() }), "PRIMARY_DI", "VERSION_NUMBER");
-export const devicesByUdi = async (di) => latest(await eudamed("udi", { PRIMARY_DI: di }), "PRIMARY_DI", "VERSION_NUMBER");
-export const devicesByBasicUdi = async (b) => latest(await eudamed("udi", { BASIC_UDI: b }), "PRIMARY_DI", "VERSION_NUMBER");
 
 export const ACTOR_TYPES_FI = {
   Manufacturer: "valmistaja",
