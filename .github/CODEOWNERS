@@ -1,0 +1,6 @@
+# Riskialue: näihin koskeva PR vaatii riskitarkastuksen ennen yhdistystä (soklo-paasessio, automaattinen_yhdistys.json).
+/.github/ @JaakkoSan
+/src/ @JaakkoSan
+/wrangler.jsonc @JaakkoSan
+/package.json @JaakkoSan
+/package-lock.json @JaakkoSan
