@@ -11,6 +11,6 @@
     "test": "node test/smoke.mjs && node test/runko.mjs"
   },
   "devDependencies": {
-    "wrangler": "^4.0.0"
+    "wrangler": "^4.176.0"
   }
 }
