@@ -18,13 +18,7 @@ const sgLista = `<r>${[1, 2].map((n) => `<weeklyReport><reference>2026/${n}</ref
 const toimijat = [
   { ACTOR_ID: "FI-MF-000000001", VERSION: 1, NAME: "Testi Oy", ABBREVIATED_NAME: "Testi", ACTOR_TYPE: "Manufacturer", STATUS: "Active", ACT_ADDR_CITY_NAME: "Helsinki", ACT_ADDR_COUNTRY_NAME: "Suomi" },
 ];
-const laitteet = [
-  { PRIMARY_DI: 123456789012, VERSION_NUMBER: 1, BASIC_UDI: "BU1", TRADE_NAME: "Laite", DEVICE_NAME: "Laite A", MF_NAME: "Testi Oy", MF_SRN: "FI-MF-000000001", RISK_CLASS_ID: 1, APPLICABLE_LEGISLATION_ID: 1, STERILE: "1", DEVICE_CRITERION: "LEGACY" },
-];
-const viitteet = [
-  { CODE: "RISK_CLASS_ID", ID: 1, VALUE: "I luokka" },
-  { CODE: "APPLICABLE_LEGISLATION_ID", ID: 1, VALUE: "MDR (asetus (EU) 2017/745)" },
-];
+let toimijatPoissa = false;
 
 const alkuperainenFetch = globalThis.fetch;
 globalThis.fetch = async (input) => {
@@ -33,8 +27,9 @@ globalThis.fetch = async (input) => {
   if (u.host === "api.datalake.sante.service.ec.europa.eu") {
     const p = u.searchParams;
     const tyyppi = u.pathname.split("/").pop();
-    const value = tyyppi === "reference" ? viitteet : tyyppi === "actors" ? toimijat.filter((a) => !p.get("ACTOR_ID") || a.ACTOR_ID === p.get("ACTOR_ID")) : laitteet.filter((d) => !p.get("PRIMARY_DI") || String(d.PRIMARY_DI) === p.get("PRIMARY_DI"));
-    return new Response(JSON.stringify({ value }));
+    // Oikea rajapinta: vain actors (ja reference); muu osoite vastaa 404.
+    if (tyyppi !== "actors" || toimijatPoissa) return new Response('{"statusCode":404,"message":"Resource not found"}', { status: 404 });
+    return new Response(JSON.stringify({ value: toimijat.filter((a) => !p.get("ACTOR_ID") || a.ACTOR_ID === p.get("ACTOR_ID")) }));
   }
   return new Response("", { status: 503 });
 };
@@ -66,17 +61,21 @@ for (const t of TOOLS) {
   check(tyhja.structuredContent.osumia === 0 && tyhja.structuredContent.halytykset.length === 0 && sk("tuotevaroitukset", tyhja).length === 0, "tuotevaroitukset: ei osumia -> tyhjä lista, ei virhe");
 }
 
-// 3. EUDAMED: kaikki kolme hakutapaa
+// 3. EUDAMED: toimijahaut; laitehaku ei ole rajapinnassa, joten siitä kerrotaan eikä väitetä "ei löytynyt"
 {
-  const a = await kutsu("eu_laiterekisteri", { udi_di: "123456789012" });
-  check(!a.isError && sk("eu_laiterekisteri", a).length === 0 && a.structuredContent.laitteet[0].udi_di === "123456789012", `eu_laiterekisteri udi_di: rakenne (udi_di merkkijonona) ${sk("eu_laiterekisteri", a).slice(0, 3)}`);
-  check(a.structuredContent.laitteet[0].ominaisuudet.includes("steriili") && a.structuredContent.laitteet[0].saados.includes("legacy"), "eu_laiterekisteri: ominaisuudet ja säädös");
+  const linkki = "https://ec.europa.eu/tools/eudamed/#/screen/search-device";
+  for (const args of [{ udi_di: "123456789012" }, { basic_udi: "BU1" }]) {
+    const a = await kutsu("eu_laiterekisteri", args);
+    check(!a.isError && sk("eu_laiterekisteri", a).length === 0 && a.structuredContent.laitteet.length === 0 && a.structuredContent.laitteita_yhteensa === null && /ei tarkistettu/.test(a.structuredContent.huomautus) && a.teksti.includes(linkki) && !/ei laitetta/.test(a.teksti), `eu_laiterekisteri ${Object.keys(args)[0]}: kertoo, ettei tarkistettu, ja antaa linkin`);
+  }
   const b = await kutsu("eu_laiterekisteri", { srn: "FI-MF-000000001" });
-  check(sk("eu_laiterekisteri", b).length === 0 && b.structuredContent.toimija.srn === "FI-MF-000000001" && b.structuredContent.laitteita_yhteensa === 1, "eu_laiterekisteri srn: toimija ja laitteet");
+  check(sk("eu_laiterekisteri", b).length === 0 && b.structuredContent.toimija.srn === "FI-MF-000000001" && b.structuredContent.laitteita_yhteensa === null && b.teksti.includes(linkki) && !/laitteita 0/.test(b.teksti), "eu_laiterekisteri srn: toimija, laitemäärää ei väitetä, linkki");
   const c = await kutsu("eu_laiterekisteri", { valmistaja: "testi", maa: "FI" });
   check(sk("eu_laiterekisteri", c).length === 0 && c.structuredContent.toimijat.length === 1, "eu_laiterekisteri valmistaja: toimijat");
-  const d = await kutsu("eu_laiterekisteri", { udi_di: "000" });
-  check(sk("eu_laiterekisteri", d).length === 0 && d.structuredContent.laitteet.length === 0 && /ei laitetta/.test(d.structuredContent.huomautus), "eu_laiterekisteri: ei laitetta -> tyhjä lista ja huomautus");
+  toimijatPoissa = true;
+  const d = await kutsu("eu_laiterekisteri", { valmistaja: "testi", maa: "FI" });
+  check(d.isError && d.structuredContent.virhe.koodi === "lahde" && !/ei ole EUDAMEDiin/.test(d.teksti), "eu_laiterekisteri: puuttuva lähdeosoite (404) on lähdevirhe, ei tyhjä tulos");
+  toimijatPoissa = false;
 }
 
 // 4. Virheet: sama teksti, rakenteinen virhe oikealla koodilla
@@ -172,11 +171,8 @@ for (const t of TOOLS) {
 // 8. EUDAMED-vastaus odottamattomilla tyypeillä kulkee työkalun läpi skeeman mukaisena
 {
   toimijat.push({ ACTOR_ID: "FI-MF-000000002", VERSION: 1, NAME: "Outo Oy", ABBREVIATED_NAME: { x: 1 }, ACTOR_TYPE: "Manufacturer", STATUS: ["Active"] });
-  laitteet.push({ PRIMARY_DI: 55, VERSION_NUMBER: 1, DEVICE_MODEL: { a: 1 }, TRADE_NAME: "T", MF_SRN: "FI-MF-000000001" });
   const r = await kutsu("eu_laiterekisteri", { valmistaja: "outo", maa: "FI" });
   check(!r.isError && sk("eu_laiterekisteri", r).length === 0, `eu_laiterekisteri: odottamattomat kenttätyypit -> skeeman mukainen ${sk("eu_laiterekisteri", r).slice(0, 2)}`);
-  const l = await kutsu("eu_laiterekisteri", { udi_di: "55" });
-  check(!l.isError && sk("eu_laiterekisteri", l).length === 0 && l.structuredContent.laitteet[0].malli === '{"a":1}', "eu_laiterekisteri: DEVICE_MODEL-olio -> merkkijono");
 }
 
 globalThis.fetch = alkuperainenFetch;

@@ -105,7 +105,26 @@ async function sparql(query, ttl = 6 * 3600) {
   if (text === null) return [];
   const data = JSON.parse(text);
   const rows = data.results.bindings.map((b) => Object.fromEntries(Object.entries(b).map(([k, v]) => [k, v.value])));
-  memoSet(url, rows, ttl);
+  if (ttl > 0) memoSet(url, rows, ttl);
+  return rows;
+}
+
+// Julkaisutoimiston SPARQL-osoitteen takana on palvelimia, joista osalla menettelyn (dossier) tiedot ovat vajaat
+// (todettu 27.12.2026: sama kysely antaa vuorotellen tilan ja hyväksytyn säädöksen tai ei kumpaakaan). Vajaa vastaus
+// haetaan uudelleen ohi välimuistin, ja vain täysi vastaus jää muistiin.
+const FULL_ATTEMPTS = 8;
+async function sparqlFull(query, complete, ttl = 6 * 3600) {
+  const key = `full:${query}`;
+  const hit = memoGet(key);
+  if (hit !== undefined) return hit;
+  let rows;
+  for (let i = 0; i < FULL_ATTEMPTS; i++) {
+    rows = await sparql(query, 0);
+    if (complete(rows)) {
+      memoSet(key, rows, ttl);
+      break;
+    }
+  }
   return rows;
 }
 
@@ -442,7 +461,7 @@ const PROPOSAL_RE = "^5[0-9]{4}PC[0-9]{4}";
 export async function proposalInfo(celex, lang) {
   const L = LANGS[lang];
   const lc = lang === "sv" ? "sv" : lang === "en" ? "en" : "fi";
-  const head = await sparql(`PREFIX cdm: <${CDM}> PREFIX skos: <${SKOS}>
+  const head = await sparqlFull(`PREFIX cdm: <${CDM}> PREFIX skos: <${SKOS}>
 SELECT ?date ?title ?titleEn ?dg ?dgLabel ?d ?proc ?ptype ?ptypeLabel ?status ?statusLabel ?adopted ?adoptedDate ?withdrawn WHERE {
   ?w cdm:resource_legal_id_celex ${lit(celex)} ; cdm:work_date_document ?date .
   OPTIONAL { ?e cdm:expression_belongs_to_work ?w ; cdm:expression_uses_language <${LANG_URI}${L.uri}> ; cdm:expression_title ?title }
@@ -457,7 +476,7 @@ SELECT ?date ?title ?titleEn ?dg ?dgLabel ?d ?proc ?ptype ?ptypeLabel ?status ?s
     OPTIONAL { ?d cdm:dossier_date_adopted ?adoptedDate }
     OPTIONAL { ?d cdm:dossier_withdrawn-proposal ?withdrawn }
   }
-} LIMIT 20`, 6 * 3600);
+} LIMIT 20`, (rows) => !rows.some((r) => r.d) || rows.some((r) => r.proc || r.status));
   if (!head.length) return null;
   const h = head[0];
   const pick = (k) => head.find((r) => r[k] !== undefined)?.[k] ?? null;
@@ -509,7 +528,8 @@ export async function searchProposals({ words, from, to, tila, lang, page }) {
     tila === "vireilla" ? `?w cdm:work_part_of_dossier ?d . ?d cdm:procedure_code_interinstitutional_has_status_file-status <${AUTH}file-status/PROP_PENDING> .`
     : tila === "hyvaksytty" ? `?w cdm:work_part_of_dossier ?d . ?d cdm:procedure_code_interinstitutional_has_status_file-status <${AUTH}file-status/PROP_ADOPTED> .`
     : "";
-  const rows = await sparql(
+  // Tilarajaus riippuu menettelyn tiedoista, joten tyhjäkin tulos voi olla vajaan palvelimen vastaus.
+  const rows = await (tila ? (q, ttl) => sparqlFull(q, (r) => r.length > 0, ttl) : sparql)(
     `PREFIX cdm: <${CDM}>
 SELECT ?celex (SAMPLE(?t) AS ?title) (MAX(?dt) AS ?date) WHERE {
   ?e cdm:expression_uses_language <${LANG_URI}${L.uri}> ; cdm:expression_title ?t ; cdm:expression_belongs_to_work ?w .
@@ -522,7 +542,7 @@ SELECT ?celex (SAMPLE(?t) AS ?title) (MAX(?dt) AS ?date) WHERE {
     3600,
   );
   if (!rows.length) return [];
-  const extra = await sparql(
+  const extra = await sparqlFull(
     `PREFIX cdm: <${CDM}>
 SELECT DISTINCT ?celex ?proc ?st ?adopted WHERE {
   VALUES ?celex { ${rows.slice(0, 10).map((r) => lit(r.celex)).join(" ")} }
@@ -531,6 +551,7 @@ SELECT DISTINCT ?celex ?proc ?st ?adopted WHERE {
   OPTIONAL { ?d cdm:procedure_code_interinstitutional_has_status_file-status ?st }
   OPTIONAL { ?d cdm:dossier_produces_resource_legal ?a . ?a cdm:resource_legal_id_celex ?adopted . FILTER(REGEX(STR(?adopted), "^3")) }
 }`,
+    (r) => !r.length || r.some((e) => e.proc || e.st),
     3600,
   );
   return rows.map((r) => {
